@@ -1,24 +1,24 @@
 """The private Haidou desktop workspace. All IO is delegated to Controller."""
 from __future__ import annotations
 
-import html
 import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal, QUrl, QByteArray, QBuffer, QIODevice
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import Qt, QTimer, Signal, QUrl, QByteArray, QBuffer, QIODevice, QSize, QSignalBlocker
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QCompleter, QFileDialog,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QPushButton, QScrollArea, QSizePolicy,
-    QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
-    QTextBrowser, QVBoxLayout, QWidget, QHeaderView, QCheckBox,
+    QSpinBox, QSplitter, QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget, QHeaderView, QCheckBox,
 )
 
 from .context import pending_transmute
+from .history_view import MatchDetails
 from .recommendation import FIRST_GOLD_TICK, PASSIVE_GOLD_PER_SECOND
+from .visuals import RARITY, augment_description, bundled_pixmap
 
 BG = "#0b1220"
 SURFACE = "#111d30"
@@ -40,7 +40,7 @@ QMainWindow#haidouMain QLabel#estimate { font-size: 40px; font-weight: 700; colo
 QMainWindow#haidouMain QCheckBox { spacing: 8px; }
 QMainWindow#haidouMain QLabel#sectionTitle { font-size: 16px; font-weight: 600; }
 QMainWindow#haidouMain QLabel#brand { font-size: 21px; font-weight: 700; letter-spacing: 2px; }
-QMainWindow#haidouMain QLabel#score { font-size: 29px; font-weight: 700; color: #63e5ce; }
+QMainWindow#haidouMain QLabel#score { font-size: 23px; font-weight: 700; color: #63e5ce; }
 QMainWindow#haidouMain QLabel#eyebrow { font-size: 11px; color: #63e5ce; letter-spacing: 2px; }
 QMainWindow#haidouMain QLabel#banner { background: #142c34; color: #a9e8dc; border: 1px solid #24514f; border-radius: 8px; padding: 10px 14px; }
 QMainWindow#haidouMain QLabel#ruleNotice { color: #f4cb78; }
@@ -57,11 +57,9 @@ QMainWindow#haidouMain QPushButton[primary='true'] { background: #63e5ce; color:
 QMainWindow#haidouMain QPushButton[primary='true']:hover { background: #8cf4df; }
 QMainWindow#haidouMain QPushButton[primary='true']:disabled { color: #8195ab; background: #1b3043; border-color: #273950; }
 QMainWindow#haidouMain QPushButton:checked { background: #183b42; color: #78f0d9; border-color: #367c76; font-weight: 600; }
-QMainWindow#haidouMain QPushButton[chip='true'] { background: #1d4149; color: #b3f0e5; border-color: #37636a; }
 QMainWindow#haidouMain QLineEdit, QMainWindow#haidouMain QComboBox, QMainWindow#haidouMain QSpinBox { background: #0d192a; border: 1px solid #30445c; border-radius: 6px; padding: 6px 9px; min-height: 22px; selection-background-color: #286b70; }
 QMainWindow#haidouMain QLineEdit:focus, QMainWindow#haidouMain QComboBox:focus, QMainWindow#haidouMain QSpinBox:focus { border-color: #63e5ce; }
 QMainWindow#haidouMain QComboBox QAbstractItemView { background: #15243a; color: #e4edf8; selection-background-color: #24535a; border: 1px solid #36526b; min-width: 160px; }
-QMainWindow#haidouMain QComboBox::drop-down { width: 22px; border: none; }
 QMainWindow#haidouMain QTableWidget { background: #101b2c; alternate-background-color: #132238; border: 1px solid #26384f; border-radius: 8px; gridline-color: #21334b; selection-background-color: #234854; selection-color: #e9fff9; outline: none; }
 QMainWindow#haidouMain QTableWidget::item { padding: 6px; border: none; }
 QMainWindow#haidouMain QHeaderView::section { background: #182a40; color: #9eb7cf; border: none; border-bottom: 1px solid #30455c; padding: 10px 8px; font-weight: 600; }
@@ -69,6 +67,15 @@ QMainWindow#haidouMain QTableCornerButton::section { background: #182a40; border
 QMainWindow#haidouMain QScrollArea, QMainWindow#haidouMain QStackedWidget { border: none; background: transparent; }
 QMainWindow#haidouMain QWidget#scrollContent, QMainWindow#haidouMain QWidget#scrollViewport { background: #0b1220; }
 QMainWindow#haidouMain QWidget#selectedHolder, QMainWindow#haidouMain QWidget#chipViewport { background: #111d30; }
+QMainWindow#haidouMain QWidget#matchPage QPushButton { padding: 4px 10px; }
+QMainWindow#haidouMain QWidget#matchPage QComboBox, QMainWindow#haidouMain QWidget#matchPage QSpinBox { padding: 4px 8px; }
+QMainWindow#haidouMain QWidget#matchPage QLabel#banner { padding: 6px 12px; }
+QMainWindow#haidouMain QWidget#matchPage QPushButton#inventorySlot { background: #0d192a; padding: 0; min-height: 38px; border: 1px dashed #49617d; color: #91a4bd; font-size: 19px; }
+QMainWindow#haidouMain QWidget#matchPage QPushButton#inventorySlot[occupied='true'] { border: 1px solid #456078; }
+QMainWindow#haidouMain QWidget#matchPage QPushButton#inventorySlot:hover { border-color: #63e5ce; }
+QMainWindow#haidouMain QScrollArea#chips QScrollBar:horizontal { height: 6px; background: transparent; }
+QMainWindow#haidouMain QScrollArea#chips QScrollBar::handle:horizontal { background: #39536b; border-radius: 3px; }
+QMainWindow#haidouMain QScrollArea#chips QScrollBar::add-line:horizontal, QMainWindow#haidouMain QScrollArea#chips QScrollBar::sub-line:horizontal { width: 0; }
 QMainWindow#haidouMain QTextBrowser { background: #0e192a; border: 1px solid #2b3c53; border-radius: 8px; padding: 12px; }
 QMainWindow#haidouMain QScrollBar:vertical { background: #111d30; width: 9px; margin: 0; }
 QMainWindow#haidouMain QScrollBar::handle:vertical { background: #34536b; border-radius: 4px; min-height: 24px; }
@@ -80,6 +87,23 @@ QToolTip { background: #182c42; color: #e4edf8; border: 1px solid #3c5a70; paddi
 
 def app_icon() -> QIcon:
     return QIcon(str(Path(__file__).with_name("haidou.ico")))
+
+
+def _portrait(hid, ratio):
+    source = bundled_pixmap(hid, hero=True)
+    if source.isNull():
+        return app_icon().pixmap(QSize(32, 32), ratio)
+    size = round(32 * ratio)
+    result = QPixmap(size, size)
+    result.fill(Qt.transparent)
+    path = QPainterPath()
+    path.addRoundedRect(0, 0, size, size, 7 * ratio, 7 * ratio)
+    with QPainter(result) as painter:
+        painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        painter.setClipPath(path)
+        painter.drawPixmap(result.rect(), source)
+    result.setDevicePixelRatio(ratio)
+    return result
 
 
 def _label(text: str = "", *, muted=False, name="", wrap=False) -> QLabel:
@@ -112,6 +136,13 @@ def _card(title="", note="") -> tuple[QFrame, QVBoxLayout]:
         layout.addWidget(_label(title, name="sectionTitle"))
     if note:
         layout.addWidget(_label(note, muted=True, wrap=True))
+    return frame, layout
+
+
+def _match_card():
+    frame, layout = _card()
+    layout.setContentsMargins(12, 9, 12, 9)
+    layout.setSpacing(6)
     return frame, layout
 
 
@@ -195,12 +226,13 @@ class DataTable(QTableWidget):
         self.verticalHeader().setVisible(False)
         self.verticalHeader().setDefaultSectionSize(38)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.horizontalHeader().setStretchLastSection(True)
         self.setSortingEnabled(True)
         self._signature = None
         self.refresh_count = 0
 
-    def populate(self, rows: list[dict], fields: list[tuple[str, Any]]):
+    def populate(self, rows: list[dict], fields: list[tuple[str, Any] | tuple[str, Any, Any]]):
         signature = json.dumps(rows, ensure_ascii=False, sort_keys=True, default=str)
         if signature == self._signature:
             return
@@ -213,7 +245,7 @@ class DataTable(QTableWidget):
         self.setRowCount(len(rows))
         for r, row in enumerate(rows):
             key = row.get("id", row.get("key", str(r)))
-            for c, (field, formatter) in enumerate(fields):
+            for c, (field, formatter, *decorators) in enumerate(fields):
                 value = row.get(field)
                 shown = formatter(value) if formatter else str(value if value is not None else "—")
                 item = SortItem(shown, value if isinstance(value, (int, float)) else shown)
@@ -221,6 +253,8 @@ class DataTable(QTableWidget):
                 item.setData(Qt.ItemDataRole.UserRole + 1, row)
                 if shown and shown != "—":
                     item.setToolTip(str(value) if field == "source" and value else shown)
+                for decorate in decorators:
+                    decorate(row, item)
                 self.setItem(r, c, item)
         self.setSortingEnabled(sorting)
         if selected_key is not None:
@@ -232,6 +266,28 @@ class DataTable(QTableWidget):
                 self.setCurrentCell(-1, -1)
 
 
+class _OfferReasons(QLabel):
+    """Keep two scan lines at either three or four cards per row."""
+    def __init__(self):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self._lines = []
+
+    def show_lines(self, lines):
+        self._lines = lines
+        self._fit()
+
+    def _fit(self):
+        metrics = self.fontMetrics()
+        self.setFixedHeight(metrics.lineSpacing() * 2 + 2)
+        self.setText("\n".join(metrics.elidedText(text, Qt.ElideRight, self.width()) for text in self._lines))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+
 class OfferCard(QFrame):
     confirm = Signal(str)
     edited = Signal()
@@ -241,50 +297,85 @@ class OfferCard(QFrame):
         self.setObjectName("offerCard")
         self.index = index
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(9)
-        layout.addWidget(_label(f"候选 {index + 1:02d}", name="eyebrow"))
+        layout.setContentsMargins(11, 9, 11, 10)
+        layout.setSpacing(5)
+        header = QHBoxLayout()
+        self.caption = _label(f"候选 {index + 1:02d}", name="eyebrow")
+        header.addWidget(self.caption)
+        header.addStretch()
+        self.verdict = _label("等待候选", muted=True)
+        self.verdict.setWordWrap(True)
+        header.addWidget(self.verdict)
+        layout.addLayout(header)
         self.selector = _combo()
         self.selector.setMinimumWidth(130)
         self.selector.setPlaceholderText("搜索海克斯")
         layout.addWidget(self.selector)
         self.score = _label("—", name="score")
-        rating = QHBoxLayout()
+        self.rating = QHBoxLayout()
         self.grade = _label("")
         self.grade.hide()
-        rating.addWidget(self.grade)
-        rating.addWidget(self.score)
-        rating.addStretch()
-        layout.addLayout(rating)
-        self.verdict = _label("等待候选", muted=True)
-        layout.addWidget(self.verdict)
-        self.stats = _label("识别或手动选择后显示评分", muted=True, wrap=True)
-        layout.addWidget(self.stats)
-        self.reasons = _label("", wrap=True)
-        self.reasons.setMinimumHeight(48)
+        self.rating.addWidget(self.grade)
+        self.rating.addWidget(self.score)
+        self.rating.addStretch()
+        self.stats = _label(muted=True)
+        self.stats.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.stats.setStyleSheet("font-size: 12px;")
+        self.stats.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.rating.addWidget(self.stats, 1)
+        layout.addLayout(self.rating)
+        self._compact = self._best = False
+        self.reasons = _OfferReasons()
         layout.addWidget(self.reasons)
-        layout.addStretch()
         self.confirm_button = _button("确认已选", self._confirm)
         self.confirm_button.setEnabled(False)
         layout.addWidget(self.confirm_button)
         self.selector.editTextChanged.connect(self.edited)
+        self.selector.currentIndexChanged.connect(self.edited)
+        self.selector.activated.connect(self.edited)
+        self.selector.lineEdit().returnPressed.connect(self.edited)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < 240
+        if compact != self._compact:
+            self._compact = compact
+            if compact:
+                self.layout().insertWidget(3, self.stats)
+                self.stats.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                self.stats.setText(self.stats.text().replace("\n", "  ·  "))
+            else:
+                self.rating.addWidget(self.stats, 1)
+                self.stats.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.stats.setText(self.stats.text().replace("  ·  ", "\n"))
 
     def _confirm(self):
         aid = _key(self.selector)
         if aid:
             self.confirm.emit(aid)
 
-    def update_result(self, result: dict | None, selected: set[str], dirty: bool):
+    def update_result(self, result: dict | None, selected: set[str], dirty: bool, description="", rarity=""):
         aid = _key(self.selector)
+        label, color = RARITY.get(rarity, ("", "#63e5ce"))
+        self.caption.setText(f"候选 {self.index + 1:02d}  {label}".rstrip())
+        if self.caption.styleSheet() != f"color: {color};":
+            self.caption.setStyleSheet(f"color: {color};")
+        self.setToolTip(description)
+        self.selector.setToolTip(description)
+        best = bool(aid and (result or {}).get("verdict") == "best" and not dirty)
+        if self._best != best:
+            self._best = best
+            self.setStyleSheet("QFrame#offerCard { border-color: #4ebba9; background: #132a38; }" if best else "")
+            self.verdict.setStyleSheet("color: #63e5ce; font-weight: 600;" if best else "")
         self.confirm_button.setEnabled(bool(aid) and aid not in selected)
         self.confirm_button.setText("已确认" if aid and aid in selected else "确认已选")
-        if dirty:
+        if dirty or not aid:
             self.grade.hide()
             self.score.setText("—")
             self.score.setToolTip("")
-            self.verdict.setText("待应用")
-            self.stats.setText("点击「更新推荐」应用手动候选")
-            self.reasons.setText("")
+            self.verdict.setText("输入中" if dirty else "等待候选")
+            self.stats.setText("")
+            self.reasons.show_lines(["请从搜索结果中选择海克斯" if dirty else "选择海克斯后立即评分"])
             self.reasons.setToolTip("")
             return
         result = result or {}
@@ -309,12 +400,13 @@ class OfferCard(QFrame):
         elif result.get("sample_warning") or (verdict == "best" and not grade):
             cue = "暂选 · 仅供参考" if verdict == "best" else "样本偏少"
         self.verdict.setText(cue)
-        self.stats.setText(f"胜率 {_rate(result.get('win'))}  ·  {_number(result.get('games'))} 人次")
+        sep = "  ·  " if self._compact else "\n"
+        self.stats.setText(f"胜率 {_rate(result.get('win'))}{sep}{_number(result.get('games'))} 人次")
         reasons = result.get("reasons") or []
         hints = result.get("rule_reasons") or []
-        visible = hints[:2] + [s for s in reasons if s not in hints]
-        self.reasons.setText("\n".join(str(x) for x in visible[:3]))
-        self.reasons.setToolTip("\n".join(str(x) for x in reasons))
+        visible = hints + [s for s in reasons if s not in hints and not s.startswith("本英雄胜率 ")]
+        self.reasons.show_lines(visible[:2])
+        self.reasons.setToolTip("\n".join(filter(None, [description, *reasons])))
 
 
 class MainWindow(QMainWindow):
@@ -336,7 +428,9 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1040, 690)
         self.setStyleSheet(STYLE)
         self._refreshing = False
-        self._offers_dirty = False
+        self._offer_drafts = set()
+        self._portrait_key = None
+        self._item_metadata = None
         self._hero_signature = None
         self._augment_signature = None
         self._selected_signature = None
@@ -410,15 +504,14 @@ class MainWindow(QMainWindow):
         body.addWidget(sidebar)
         content = QWidget()
         content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(26, 25, 26, 18)
-        content_layout.setSpacing(16)
+        content_layout.setContentsMargins(20, 13, 18, 10)
+        content_layout.setSpacing(10)
         header = QHBoxLayout()
-        title_layout = QVBoxLayout()
         self.page_title = _label(self.PAGE_INFO[0][0], name="title")
         self.page_subtitle = _label(self.PAGE_INFO[0][1], muted=True)
-        title_layout.addWidget(self.page_title)
-        title_layout.addWidget(self.page_subtitle)
-        header.addLayout(title_layout, 1)
+        header.addWidget(self.page_title)
+        header.addSpacing(10)
+        header.addWidget(self.page_subtitle, 1)
         self.data_label = _label("加载本地数据…", muted=True)
         self.data_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         header.addWidget(self.data_label)
@@ -449,9 +542,14 @@ class MainWindow(QMainWindow):
 
     def _build_match_page(self):
         page, layout = self._scroll_page()
-        top, top_layout = _card()
+        page.setObjectName("matchPage")
+        layout.setSpacing(8)
+        top, top_layout = _match_card()
         row = QHBoxLayout()
         row.addWidget(_label("当前英雄"))
+        self.hero_portrait = _label()
+        self.hero_portrait.setFixedSize(32, 32)
+        row.addWidget(self.hero_portrait)
         self.hero_combo = _combo()
         self.hero_combo.setObjectName("heroCombo")
         self.hero_combo.setMinimumWidth(240)
@@ -489,7 +587,10 @@ class MainWindow(QMainWindow):
         self.card_count.currentIndexChanged.connect(self._count_changed)
         toolbar.addWidget(self.card_count)
         toolbar.addWidget(_button("截图分析", self._choose_image))
-        toolbar.addWidget(_button("更新推荐", self._apply_offer, primary=True))
+        self.clear_offer_button = _button("清空候选", self._clear_offer)
+        self.apply_offer_button = _button("更新推荐", self._apply_offer, primary=True)
+        toolbar.addWidget(self.clear_offer_button)
+        toolbar.addWidget(self.apply_offer_button)
         layout.addLayout(toolbar)
         from .badges import RatingPreview
         self.demo, demo_layout = _card()
@@ -518,25 +619,31 @@ class MainWindow(QMainWindow):
         for card in self.cards:
             card.confirm_button.pressed.connect(lambda c=card: self._remember_offer(c))
             card.confirm.connect(lambda aid, i=card.index: self._confirm_card(i, aid))
-            card.edited.connect(self._offer_edited)
+            card.edited.connect(lambda c=card: self._offer_edited(c))
             card_layout.addWidget(card, 1)
         self.cards[3].hide()
         layout.addLayout(card_layout)
         self.advice = _label("选择候选，或开启识别后等待游戏中的海克斯卡牌。", name="banner", wrap=True)
         layout.addWidget(self.advice)
 
-        selected, selected_layout = _card("本局已确认海克斯", "点击标签可撤回。候选出现或消失不会自动视为已选择。")
+        selected, selected_layout = _match_card()
+        confirmed = QHBoxLayout()
+        confirmed.addWidget(_label("本局已确认海克斯", name="sectionTitle"))
         self.selected_holder = QWidget()
         self.selected_holder.setObjectName("selectedHolder")
         self.selected_layout = QHBoxLayout(self.selected_holder)
         self.selected_layout.setContentsMargins(0, 0, 0, 0)
         self.selected_layout.setSpacing(8)
         chip_scroll = QScrollArea()
+        chip_scroll.setObjectName("chips")
         chip_scroll.setWidgetResizable(True)
         chip_scroll.viewport().setObjectName("chipViewport")
-        chip_scroll.setFixedHeight(53)
+        chip_scroll.setFixedHeight(38)
+        chip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         chip_scroll.setWidget(self.selected_holder)
-        selected_layout.addWidget(chip_scroll)
+        confirmed.addWidget(chip_scroll, 1)
+        confirmed.addWidget(_label("点击标签撤回", muted=True))
+        selected_layout.addLayout(confirmed)
         manual = QHBoxLayout()
         self.add_augment = _combo()
         manual.addWidget(self.add_augment, 1)
@@ -549,30 +656,63 @@ class MainWindow(QMainWindow):
         selected_layout.addLayout(manual)
         layout.addWidget(selected)
 
-        equip, equip_layout = _card("装备建议", "区分统计参考与机制规则；联动优先级不等于真实条件胜率。")
+        equip, equip_layout = _match_card()
+        heading = QHBoxLayout()
+        heading.addWidget(_label("装备建议", name="sectionTitle"))
+        heading.addStretch()
+        heading.addWidget(_label("胜率来自统计样本，机制联动仅用于排序", muted=True))
+        equip_layout.addLayout(heading)
         inventory = QHBoxLayout()
-        inventory.addWidget(_label("已持有装备 ID"))
-        self.inventory_edit = QLineEdit()
-        self.inventory_edit.setPlaceholderText("用逗号分隔，例如 3006, 3031；连接后可自动更新")
-        inventory.addWidget(self.inventory_edit, 1)
+        inventory.setSpacing(6)
+        self.inventory_edit = QLineEdit(equip)  # Compatibility mirror for ID-based callers.
+        self.inventory_edit.hide()
+        self.inventory_slots = []
+        for index in range(6):
+            slot = _button("+", lambda checked=False, i=index: self._inventory_clicked(i))
+            slot.setObjectName("inventorySlot")
+            slot.setFixedSize(40, 40)
+            slot.setIconSize(QSize(32, 32))
+            self.inventory_slots.append(slot)
+            inventory.addWidget(slot)
+        inventory.addSpacing(4)
+        self.item_picker = _combo()
+        self.item_picker.setAccessibleName("装备搜索")
+        self.item_picker.setMinimumWidth(146)
+        self.item_picker.lineEdit().setPlaceholderText("搜索装备名称或 ID")
+        inventory.addWidget(self.item_picker, 1)
+        self.add_item_button = _button("添加装备", self._add_item)
+        self.clear_items_button = _button("清空装备", lambda: self._invoke("set_items", []))
+        inventory.addWidget(self.add_item_button)
+        inventory.addWidget(self.clear_items_button)
+        inventory.addSpacing(8)
         inventory.addWidget(_label("金币"))
         self.gold_input = QSpinBox()
+        self.gold_input.setButtonSymbols(QSpinBox.ButtonSymbols.PlusMinus)
         self.gold_input.setRange(0, 999999)
-        self.gold_input.setFixedWidth(112)
+        self.gold_input.setFixedWidth(104)
+        self.gold_input.setKeyboardTracking(False)
+        self._gold_timer = QTimer(self)
+        self._gold_timer.setSingleShot(True)
+        self._gold_timer.setInterval(300)
+        self._gold_timer.timeout.connect(self._apply_gold)
+        self.gold_input.valueChanged.connect(lambda: self._gold_timer.start())
+        self.gold_input.editingFinished.connect(self._finish_gold_input)
         inventory.addWidget(self.gold_input)
-        inventory.addWidget(_button("应用状态", self._apply_inventory))
         equip_layout.addLayout(inventory)
         self.equipment_table = DataTable(["装备", "合成与金币", "静等时间", "参考胜率", "样本", "依据", "建议理由"])
         self.equipment_table.setSortingEnabled(False)
-        self.equipment_table.setMinimumHeight(245)
-        for col, width in enumerate([135, 204, 100, 90, 78, 85, 260]):
+        self.equipment_table.setIconSize(QSize(28, 28))
+        self.equipment_table.verticalHeader().setDefaultSectionSize(42)
+        self.equipment_table.setMinimumHeight(298)
+        for col, width in enumerate([177, 194, 84, 79, 88, 78]):
             self.equipment_table.setColumnWidth(col, width)
+        self.equipment_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Fixed)
+        self.equipment_empty = _label(muted=True)
+        equip_layout.addWidget(self.equipment_empty)
         equip_layout.addWidget(self.equipment_table)
         equip_layout.addWidget(_label(
             f"静等时间按每秒约 {PASSIVE_GOLD_PER_SECOND:g} 金估算，首笔按第 {FIRST_GOLD_TICK} 秒计。"
             "未获取游戏时间时按已开始跳钱估算。额外收入到账后再更新。", muted=True, wrap=True))
-        self.equipment_empty = _label("选择英雄后显示可用装备建议。", muted=True)
-        equip_layout.addWidget(self.equipment_empty)
         layout.addWidget(equip)
         layout.addStretch()
         return page
@@ -601,9 +741,12 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(records)
         layout.setContentsMargins(0, 0, 0, 0)
         toolbar = QHBoxLayout()
+        self._history_player = None
         self.history_query = QLineEdit()
+        self.history_query.setClearButtonEnabled(True)
         self.history_query.setPlaceholderText("搜索本地记录中的玩家 / 对局；连接后可尝试姓名#标签查询")
-        self.history_sync = _button("查询 / 同步战绩", lambda: self._invoke("refresh_history", self.history_query.text().strip()), primary=True)
+        self.history_sync = _button("查询 / 同步战绩", lambda: self._invoke(
+            "refresh_history", self._history_player or self.history_query.text().strip()), primary=True)
         self.history_query.returnPressed.connect(self.history_sync.click)
         self.all_local = QCheckBox("全部本地记录")
         self.all_local.setToolTip("默认显示当前账号的战绩。勾选后也显示其他玩家和导入的记录。")
@@ -613,25 +756,26 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(self.history_sync)
         toolbar.addWidget(_button("导入 JSON", self._import_history))
         layout.addLayout(toolbar)
-        self.history_empty = _label("暂无本地战绩。连接客户端同步，或导入你已有的战绩 JSON。", name="banner", wrap=True)
+        self.history_empty = _label(name="banner", wrap=True)
         layout.addWidget(self.history_empty)
         self.history_table = DataTable(["玩家", "英雄", "结果", "K / D / A", "时间", "大区", "对局"])
         self.history_table.sortByColumn(4, Qt.SortOrder.DescendingOrder)
-        for col, width in enumerate([150, 100, 70, 100, 165, 90, 110]):
+        for col, width in enumerate([145, 94, 65, 96, 150, 86, 100]):
             self.history_table.setColumnWidth(col, width)
         self.history_table.itemSelectionChanged.connect(self._show_history_detail)
         split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(self.history_table)
-        lower = QWidget()
-        lower_layout = QHBoxLayout(lower)
-        lower_layout.setContentsMargins(0, 6, 0, 0)
-        details, details_layout = _card("对局详情")
-        self.history_details = QTextBrowser()
-        self.history_details.setOpenExternalLinks(False)
+        self.history_views = QTabWidget()
+        self.history_views.setStyleSheet("""
+            QTabWidget::pane { border: none; }
+            QTabBar::tab { background: #111d30; color: #91a4bd; padding: 7px 16px; }
+            QTabBar::tab:selected { background: #183b42; color: #63e5ce; border-bottom: 2px solid #63e5ce; }
+        """)
+        self.history_details = MatchDetails()
+        self.history_details.playerClicked.connect(self._open_history_player)
         self.history_details.setPlainText("选择一条战绩查看参与者和结算信息。")
-        details_layout.addWidget(self.history_details)
-        lower_layout.addWidget(details, 1)
-        parties, parties_layout = _card("近期同队证据", "历史同队不等于本局组队；未标记也不表示单排。")
+        self.history_views.addTab(self.history_details, "对局详情")
+        parties, parties_layout = _card(note="历史同队不等于本局组队，未标记也不表示单排。")
         self.premade_table = DataTable(["玩家关系", "同队场次", "最近时间"])
         self.premade_table.setColumnWidth(0, 215)
         self.premade_table.setColumnWidth(1, 90)
@@ -639,15 +783,15 @@ class MainWindow(QMainWindow):
         parties_layout.addWidget(self.premade_table)
         self.premade_evidence = _label("暂无足够的共同对局证据。", muted=True, wrap=True)
         parties_layout.addWidget(self.premade_evidence)
-        lower_layout.addWidget(parties, 1)
-        split.addWidget(lower)
-        split.setSizes([320, 290])
+        self.history_views.addTab(parties, "近期同队证据")
+        split.addWidget(self.history_views)
+        split.setSizes([165, 445])
         layout.addWidget(split, 1)
         self._history_timer = QTimer(self)
         self._history_timer.setSingleShot(True)
         self._history_timer.setInterval(250)
         self._history_timer.timeout.connect(self._refresh_history)
-        self.history_query.textChanged.connect(lambda: self._history_timer.start())
+        self.history_query.textChanged.connect(self._history_search_changed)
         rivals = QWidget()
         self.history_stack.addWidget(rivals)
         column = QVBoxLayout(rivals)
@@ -686,23 +830,43 @@ class MainWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        row = QHBoxLayout()
+        filters = QGridLayout()
+        filters.setVerticalSpacing(4)
+        filters.setHorizontalSpacing(12)
         self.stats_kind = QComboBox()
         for name, value in [("英雄排行", "heroes"), ("海克斯排行", "augments"), ("装备排行", "items")]:
             self.stats_kind.addItem(name, value)
-        self.stats_kind.setFixedWidth(170)
-        row.addWidget(self.stats_kind)
+        self.stats_kind.setMinimumWidth(130)
+        self.stats_band = QComboBox()
+        for i in range(self.band_combo.count()):
+            self.stats_band.addItem(self.band_combo.itemText(i), self.band_combo.itemData(i))
+        self.stats_band.setMinimumWidth(114)
+        self.stats_hero = _combo()
+        self.stats_hero.setEnabled(False)
+        self._stats_hero_signature = None
         self.stats_query = QLineEdit()
         self.stats_query.setPlaceholderText("搜索名称或 ID")
-        row.addWidget(self.stats_query, 1)
-        row.addWidget(_button("刷新公开数据", lambda: self._invoke("refresh_data")))
-        layout.addLayout(row)
-        self.stats_note = _label("统计来自已采集样本，不代表全服实时全量。可点击表头排序。", name="banner", wrap=True)
+        self.stats_query.setClearButtonEnabled(True)
+        for col, (title, control) in enumerate([
+            ("排行类型", self.stats_kind), ("分段筛选", self.stats_band),
+            ("英雄范围", self.stats_hero), ("榜内搜索", self.stats_query),
+        ]):
+            filters.addWidget(_label(title, muted=True), 0, col)
+            control.setAccessibleName(title)
+            filters.addWidget(control, 1, col)
+        filters.addWidget(_button("刷新公开数据", lambda: self._invoke("refresh_data")), 1, 4)
+        filters.setColumnStretch(2, 3)
+        filters.setColumnStretch(3, 2)
+        layout.addLayout(filters)
+        self.stats_note = _label(name="banner", wrap=True)
         layout.addWidget(self.stats_note)
-        self.stats_table = DataTable(["名称", "ID", "胜率", "样本", "口径 / 说明"])
+        self.stats_table = DataTable(["名称", "ID", "胜率", "样本", "稀有度", "口径 / 说明"])
+        self.stats_table.setIconSize(QSize(28, 28))
+        self.stats_table.verticalHeader().setDefaultSectionSize(42)
         self.stats_table.sortByColumn(2, Qt.SortOrder.DescendingOrder)
-        for col, width in enumerate([225, 85, 110, 150, 350]):
+        for col, width in enumerate([210, 85, 100, 130, 96]):
             self.stats_table.setColumnWidth(col, width)
+        self.stats_table.setColumnHidden(4, True)
         layout.addWidget(self.stats_table, 1)
         self.stats_empty = _label("暂无匹配结果。", muted=True)
         layout.addWidget(self.stats_empty)
@@ -710,7 +874,10 @@ class MainWindow(QMainWindow):
         self._stats_timer.setSingleShot(True)
         self._stats_timer.setInterval(180)
         self._stats_timer.timeout.connect(self._refresh_stats)
-        self.stats_kind.currentIndexChanged.connect(self._refresh_stats)
+        self.stats_kind.currentIndexChanged.connect(self._stats_kind_changed)
+        self.stats_band.currentIndexChanged.connect(self._refresh_stats)
+        self.stats_hero.currentIndexChanged.connect(self._refresh_stats)
+        self.stats_hero.lineEdit().editingFinished.connect(self._finish_stats_hero)
         self.stats_query.textChanged.connect(lambda: self._stats_timer.start())
         return page
 
@@ -960,10 +1127,14 @@ class MainWindow(QMainWindow):
     def show_message(self, text: str):
         self.toast.setText(str(text))
 
+    @property
+    def _offers_dirty(self):
+        return bool(self._offer_drafts)
+
     def _resume_offer_sync(self):
         # Controller operations can emit changed synchronously, even for the
         # same slots. Drop the local draft before invoking them.
-        self._offers_dirty = False
+        self._offer_drafts.clear()
         self._last_offer = None
 
     def _reset_session(self):
@@ -991,28 +1162,57 @@ class MainWindow(QMainWindow):
             if self.demo_button.isChecked():
                 self._refresh_demo()
 
-    def _offer_edited(self):
-        if not self._refreshing:
-            self._offers_dirty = True
-            selected = {str(x) for x in (self._last_snapshot.get("context") or {}).get("confirmed_augments", [])}
-            for card in self.cards:
-                card.update_result(None, selected, True)
+    def _offer_edited(self, card):
+        if self._refreshing:
+            return
+        combo = card.selector
+        if combo.currentText() != combo.itemText(combo.currentIndex()):
+            text = combo.currentText().strip()
+            index = combo.findData(text) if text.isdigit() else combo.findText(text)
+            if index < 0:
+                self._offer_drafts.add(card.index)
+                card.update_result(None, set(), True)
+                return
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(index)
+                combo.setEditText(combo.itemText(index))
+        was_draft = card.index in self._offer_drafts
+        self._offer_drafts.discard(card.index)
+        if not self._commit_selectors() and was_draft:
+            self._refresh_cards(self._last_snapshot)
+
+    def _commit_selectors(self, *, force=False):
+        count = self.card_count.currentData()
+        ids = [_key(card.selector) or None for card in self.cards[:count]]
+        if not any(ids):
+            ids = []
+        # Qt can send editTextChanged, currentIndexChanged and activated for
+        # one choice. Keep just one rating pass and one offer identity.
+        if not force and tuple(x or "" for x in ids) == self._last_offer:
+            return False
+        self._invoke("set_offer", ids)
+        return True
 
     def _count_changed(self, *_):
         four = self.card_count.currentData() == 4
         self.cards[3].setVisible(four)
         self.offer_title.setText("海克斯四选一" if four else "海克斯三选一")
-        self._offer_edited()
+        if not self._refreshing:
+            self._offer_drafts.discard(3)
+            with QSignalBlocker(self.cards[3].selector):
+                self.cards[3].selector.setCurrentIndex(0)
+                self.cards[3].selector.setEditText(self.cards[3].selector.itemText(0))
+            self._commit_selectors()
 
     def _apply_offer(self):
-        count = self.card_count.currentData()
-        ids = [_key(card.selector) or None for card in self.cards[:count]]
-        if not any(ids):
+        if not any(_key(c.selector) for c in self.cards[:self.card_count.currentData()]):
             self.show_message("请至少选择一个海克斯候选。")
             return
+        self._commit_selectors(force=True)
+
+    def _clear_offer(self):
         self._resume_offer_sync()
-        self._invoke("set_offer", ids)
-        self.refresh()
+        self._invoke("set_offer", [])
 
     def _remember_offer(self, card):
         group = self._last_snapshot.get("context", {}).get("last_offer") or {}
@@ -1020,9 +1220,6 @@ class MainWindow(QMainWindow):
 
     def _confirm_card(self, index, aid):
         pressed_id = self.cards[index].confirm_button.property("pressedOffer")
-        if self._offers_dirty:
-            self._apply_offer()
-            pressed_id = None
         group = self._last_snapshot.get("context", {}).get("last_offer")
         if pressed_id or group:
             self._invoke("confirm_augment", aid, pressed_id or group["id"], index)
@@ -1049,7 +1246,55 @@ class MainWindow(QMainWindow):
         if not roll or parent:
             self._invoke("add_extra_augment", aid, parent)
 
+    def _add_item(self):
+        items = list(self._last_snapshot["context"].get("items", []))
+        if len(items) >= 6:
+            return
+        text = self.item_picker.currentText().strip()
+        iid = _key(self.item_picker)
+        if not iid:
+            if text in self._item_metadata:
+                iid = text
+            else:
+                matches = [key for key, row in self._item_metadata.items() if row.get("name") == text]
+                if len(matches) == 1:
+                    iid = matches[0]
+        if not iid:
+            self.show_message("请从下拉列表选择装备，或输入完整名称、装备 ID。")
+            return
+        self.item_picker.setCurrentIndex(self.item_picker.findData(iid))
+        self._invoke("set_items", items + [iid])
+
+    def _inventory_clicked(self, index):
+        items = list(self._last_snapshot["context"].get("items", []))
+        if index >= len(items):
+            self.item_picker.setFocus()
+            self.item_picker.lineEdit().selectAll()
+            self.item_picker.showPopup()
+            return
+        items.pop(index)
+        self._invoke("set_items", items)
+
+    def _apply_gold(self):
+        self._gold_timer.stop()
+        value = self.gold_input.value()
+        if not self._refreshing and value != int(self._last_snapshot["context"].get("gold") or 0):
+            self._invoke("set_gold", value)
+
+    def _finish_gold_input(self):
+        if self._gold_timer.isActive():
+            self._apply_gold()
+        else:
+            # The live balance can advance while this field merely has focus.
+            # Leaving it untouched must not write an older value back.
+            self._sync_gold(self._last_snapshot.get("context") or {})
+
+    def _sync_gold(self, context):
+        with QSignalBlocker(self.gold_input):
+            self.gold_input.setValue(int(context.get("gold") or 0))
+
     def _apply_inventory(self):
+        self._gold_timer.stop()
         raw = self.inventory_edit.text().replace("，", ",").replace(" ", ",")
         ids = [x.strip() for x in raw.split(",") if x.strip()]
         gold = self.gold_input.value()
@@ -1107,6 +1352,10 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self.show_message(f"读取状态失败：{exc}")
             return
+        if (self._last_snapshot.get("context") or {}).get("session_id") != (snap.get("context") or {}).get("session_id"):
+            self._resume_offer_sync()
+            self._gold_timer.stop()
+            self._sync_gold(snap.get("context") or {})
         self._last_snapshot = snap
         self._refreshing = True
         try:
@@ -1153,30 +1402,42 @@ class MainWindow(QMainWindow):
             i = self.hero_combo.findData(hid)
             if i >= 0 and i != self.hero_combo.currentIndex():
                 self.hero_combo.setCurrentIndex(i)
+        portrait_key = hid, self.hero_portrait.devicePixelRatioF()
+        if portrait_key != self._portrait_key:
+            self._portrait_key = portrait_key
+            self.hero_portrait.setPixmap(_portrait(*portrait_key))
         b = self.band_combo.findData(context.get("band") or "all")
         if b >= 0:
             self.band_combo.setCurrentIndex(b)
+        self._sync_stats_filters(context, signature)
         choices = snap.get("augment_choices") or []
         aug_options = [(str(a["id"]), str(a.get("name") or a["id"])) for a in choices]
-        aug_sig = tuple(aug_options)
+        aug_sig = tuple((a["id"], a.get("name"), a.get("rarity")) for a in choices)
         if aug_sig != self._augment_signature:
             for combo in [self.add_augment] + [c.selector for c in self.cards]:
                 self._replace_options(combo, aug_options, "搜索海克斯")
             self._augment_signature = aug_sig
+            self._rarities = {str(a["id"]): a.get("rarity") for a in choices}
+            self._last_offer = None
         group = context.get("last_offer") or {}
         offer = tuple(str(x) if x else "" for x in (context.get("offer") or group.get("slots") or []))
-        if offer != self._last_offer and not self._offers_dirty:
+        if offer != self._last_offer:
             self._last_offer = offer
-            self.card_count.setCurrentIndex(1 if len(offer) == 4 else 0)
-            self.cards[3].setVisible(len(offer) == 4)
+            four = len(offer) == 4 or 3 in self._offer_drafts or (not offer and self.card_count.currentData() == 4)
+            self.card_count.setCurrentIndex(1 if four else 0)
+            self.cards[3].setVisible(four)
             for i, card in enumerate(self.cards):
+                if i in self._offer_drafts:
+                    continue
                 idx = card.selector.findData(offer[i] if i < len(offer) else "")
                 card.selector.setCurrentIndex(max(0, idx))
+                card.selector.setEditText(card.selector.itemText(card.selector.currentIndex()))
         selected = snap.get("selected") or [{"id": aid, "name": aid} for aid in context.get("confirmed_augments", [])]
-        selected_ids = {str(a.get("id")) for a in selected}
         extras = context.get("extra_augments", {})
         self.roll_button.setVisible(bool(pending_transmute(context)))
-        selected_sig = (tuple((str(a.get("id")), str(a.get("name"))) for a in selected), tuple(extras.items()))
+        catalog = getattr(self.controller, "catalog", None)
+        selected_sig = (tuple((str(a["id"]), a.get("name"), a.get("rarity") or self._rarities.get(str(a["id"])),
+                               augment_description(catalog, a["id"])) for a in selected), tuple(extras.items()))
         if selected_sig != self._selected_signature:
             self._selected_signature = selected_sig
             while self.selected_layout.count():
@@ -1186,49 +1447,110 @@ class MainWindow(QMainWindow):
                     child.widget().deleteLater()
             if not selected:
                 self.selected_layout.addWidget(_label("尚未确认任何海克斯", muted=True))
-            for a in selected:
-                aid = str(a.get("id"))
+            for aid, name, rarity, description in selected_sig[0]:
                 prefix = "＋" if aid in extras else ""
-                chip = _button(f"{prefix}{a.get('name', aid)}  ×", lambda checked=False, x=aid: self._invoke("remove_augment", x))
+                color = "#d3bcff" if prefix else RARITY.get(rarity, ("", "#63e5ce"))[1]
+                tint = QColor(color)
+                chip = _button(f"{prefix}{name or aid}  ×", lambda checked=False, x=aid: self._invoke("remove_augment", x))
                 chip.setProperty("chip", True)
-                chip.setToolTip("撤回这条记录及其质变结果" if aid in extras.values() else "撤回这条已选记录")
+                chip.setStyleSheet(f"QPushButton {{ color: {color}; border-color: {color}; "
+                                   f"background: rgba({tint.red()}, {tint.green()}, {tint.blue()}, 24); }}"
+                                   "QPushButton:hover { background: #35465b; }")
+                undo = "撤回这条记录及其质变结果" if aid in extras.values() else "撤回这条已选记录"
+                chip.setToolTip("\n".join(filter(None, [description, undo])))
                 self.selected_layout.addWidget(chip)
             self.selected_layout.addStretch()
+        self._refresh_cards(snap)
+        phase = {"ingame": "对局中", "client": "客户端", "idle": "手动模式", "manual": "手动模式",
+                 "champ_select": "选英雄", "ChampSelect": "选英雄"}.get(context.get("phase"), context.get("phase") or "手动模式")
+        self.session_label.setText(f"{phase}  ·  等级 {context.get('level') or '—'}  ·  游戏时间 {self._game_time(context.get('game_time'))}  ·  已确认 {len(selected)} 个强化")
+        self._refresh_inventory(context, catalog)
+        self._refresh_equipment(snap.get("equipment") or [])
+
+    def _refresh_cards(self, snap):
+        context = snap.get("context") or {}
+        group = context.get("last_offer") or {}
+        selected_ids = {str(aid) for aid in context.get("confirmed_augments", [])}
+        catalog = getattr(self.controller, "catalog", None)
         evaluation = snap.get("evaluation") or {}
         coverage = evaluation.get("rule_coverage") or {}
         self.rule_notice.setText(coverage.get("note") or "")
         self.rule_notice.setVisible(coverage.get("enabled", True) is False)
         slots = evaluation.get("slots") or []
-        chosen = group.get("choice") if not self._offers_dirty else None
-        if not self._offers_dirty:
-            mode = "四选一" if len(offer) == 4 else "三选一"
-            prefix = "最近一轮" if offer and not context.get("offer") else "海克斯"
-            self.offer_title.setText(prefix + mode + (" · 已记录" if chosen else ""))
+        chosen = group.get("choice")
+        mode = "四选一" if self.card_count.currentData() == 4 else "三选一"
+        prefix = "最近一轮" if group and not context.get("offer") else "海克斯"
+        self.offer_title.setText(prefix + mode + (" · 已记录" if chosen else ""))
         for i, card in enumerate(self.cards):
-            card.update_result(slots[i] if i < len(slots) else None, selected_ids, self._offers_dirty)
+            aid = _key(card.selector)
+            card.update_result(slots[i] if i < len(slots) else None, selected_ids, i in self._offer_drafts,
+                               augment_description(catalog, aid), self._rarities.get(aid))
             if chosen:
                 card.confirm_button.setEnabled(False)
-                if _key(card.selector) != chosen:
+                if aid != chosen:
                     card.confirm_button.setText("本轮已选")
         self.advice.setText("本轮已记录一张。如需重选，点下方已选名称撤回。" if chosen else
                             str(evaluation.get("advice") or "选择候选，或开启识别后等待游戏中的海克斯卡牌。"))
-        phase = {"ingame": "对局中", "client": "客户端", "idle": "手动模式", "manual": "手动模式",
-                 "champ_select": "选英雄", "ChampSelect": "选英雄"}.get(context.get("phase"), context.get("phase") or "手动模式")
-        self.session_label.setText(f"{phase}  ·  等级 {context.get('level') or '—'}  ·  游戏时间 {self._game_time(context.get('game_time'))}  ·  已确认 {len(selected_ids)} 个强化")
-        if not self.inventory_edit.hasFocus():
-            self.inventory_edit.setText(", ".join(str(x) for x in context.get("items", [])))
-        if not self.gold_input.hasFocus() and not self.gold_input.lineEdit().hasFocus():
-            self.gold_input.setValue(int(context.get("gold") or 0))
-        equipment = snap.get("equipment") or []
+
+    @staticmethod
+    def _item_text(iid, row):
+        price = row.get("total", row.get("price"))
+        cost = f"{price} 金" if price is not None else "价格未知"
+        return f"{row.get('name') or '未知装备'} · {cost}  #{iid}"
+
+    def _refresh_inventory(self, context, catalog):
+        store = getattr(catalog, "store", None)
+        metadata = catalog.item_metadata() if hasattr(catalog, "item_metadata") else None
+        if not metadata:
+            metadata = getattr(store, "items", {})
+        changed = metadata is not self._item_metadata
+        if changed:
+            self._item_metadata = metadata
+            options = [(iid, self._item_text(iid, row)) for iid, row in metadata.items() if row.get("name")]
+            self._replace_options(self.item_picker, options, "")
+            for i in range(1, self.item_picker.count()):
+                self.item_picker.setItemIcon(i, QIcon(bundled_pixmap(self.item_picker.itemData(i))))
+        items = [str(x) for x in context.get("items", [])]
+        self.inventory_edit.setText(", ".join(items))
+        self.add_item_button.setEnabled(len(items) < 6)
+        self.clear_items_button.setEnabled(bool(items))
+        for i, slot in enumerate(self.inventory_slots):
+            iid = items[i] if i < len(items) else ""
+            if not changed and slot.property("itemId") == iid:
+                continue
+            slot.setProperty("itemId", iid)
+            slot.setProperty("occupied", bool(iid))
+            slot.style().unpolish(slot)
+            slot.style().polish(slot)
+            row = metadata.get(iid) or getattr(store, "items", {}).get(iid, {})
+            tip = self._item_text(iid, row) + "\n点击移除此装备" if iid else f"空装备栏 {i + 1} · 点击选择装备"
+            slot.setAccessibleName(tip)
+            slot.setToolTip(tip)
+            pic = bundled_pixmap(iid) if iid else QPixmap()
+            slot.setIcon(QIcon(pic))
+            fallback = (row.get("name") or "?")[:1] if iid else "+"
+            slot.setText(fallback if pic.isNull() else "")
+        if not self.gold_input.hasFocus() and not self._gold_timer.isActive():
+            self._sync_gold(context)
+
+    def _refresh_equipment(self, equipment):
         if equipment:
             first = equipment[0]
             self.next_item.setText("   ·   ".join(x for x in [
                 "下一件   " + first.get("name", "—"), first.get("cost_text"), first.get("wait_text"),
                 first.get("component_hint"), first.get("short_reason")] if x))
         self.next_item.setVisible(bool(equipment))
-        self.equipment_table.populate(equipment, [("name", None), ("cost_text", None),
+        self.equipment_table.populate(equipment, [
+            ("name", None, lambda row, item: item.setIcon(QIcon(bundled_pixmap(row["id"])))),
+            ("cost_text", None),
             ("wait_seconds", lambda n: f"约 {n} 秒" if n else "—"),
-            ("win_rate", _rate), ("games", _number), ("source", self._source_label), ("reason", None)])
+            ("win_rate", _rate), ("games", _number), ("source", self._source_label, self._source_color),
+            ("reason", None, lambda row, item: item.setText(row.get("reason_summary") or item.text()))])
+        if not equipment:
+            context = self._last_snapshot.get("context") or {}
+            self.equipment_empty.setText("选择英雄后显示可用装备建议。" if not context.get("champion_id") else
+                                         "当前装备栏已满，暂无可合成的推荐装备。" if len(context.get("items", [])) >= 6 else
+                                         "暂无适合当前英雄和装备的建议。")
         self.equipment_empty.setVisible(not equipment)
 
     @staticmethod
@@ -1246,26 +1568,23 @@ class MainWindow(QMainWindow):
         return str(value or "未连接")
 
     @staticmethod
+    def _source_color(row, item):
+        colors = {"机制联动": "#63e5ce", "属性契合": "#caadff", "命运首件": "#f6cf7b",
+                  "命运参考": "#f6cf7b", "核心路线": "#a6d7ff"}
+        item.setForeground(QColor(colors.get(item.text(), "#c1d6ea")))
+
+    @staticmethod
     def _source_label(value):
-        labels = {"observed": "统计", "stats": "统计", "rule": "机制规则", "fallback": "基础参考",
-                  "build": "核心路线", "destiny": "命运参考", "三件套统计": "核心路线",
-                  "机制规则": "机制规则", "单件装备统计": "单件统计", "鞋类持有统计": "鞋类统计",
-                  "命运之武器条件统计": "命运参考", "命运之武器资料建议": "命运参考"}
-        sources = []
-        for part in str(value or "—").split("+"):
-            part = part.strip()
-            name = part.split(" · ")[0].split("（")[0]
-            label = labels.get(name, part)
-            if label not in sources:
-                sources.append(label)
-        if len(sources) == 1:
-            return sources[0]
-        short = {"机制规则": "规则", "核心路线": "路线", "命运参考": "命运",
-                 "单件统计": "统计", "鞋类统计": "统计"}
-        # Statistics are normally collected first, even when the stronger
-        # recommendation comes from a route or an explicit mechanic.
-        compact = dict.fromkeys(short.get(s, s) for s in sources)
-        return "+".join(sorted(compact, key=lambda s: s == "统计"))
+        # The most specific evidence gets the badge. The original, complete
+        # source list stays in the tooltip, independent of collection order.
+        source = str(value or "")
+        for key, label in (("命运之武器条件统计", "命运首件"), ("命运之武器资料建议", "命运参考"),
+                           ("已选海克斯", "机制联动"), ("装备属性", "属性契合"), ("机制规则", "机制联动"),
+                           ("三件套统计", "核心路线"), ("鞋类持有统计", "鞋类统计"), ("单件装备统计", "单件统计")):
+            if key in source:
+                return label
+        return {"rule": "机制联动", "build": "核心路线", "destiny": "命运参考",
+                "observed": "单件统计", "stats": "单件统计"}.get(source, "基础参考" if source else "—")
 
     def _refresh_active_page(self):
         index = self.pages.currentIndex()
@@ -1338,17 +1657,28 @@ class MainWindow(QMainWindow):
             ("win", _result), ("kda", None), ("queue", lambda q: "海克斯大乱斗" if str(q) in ("2400", "3270") else str(q or "—")),
             ("match_id", None)])
 
+    def _history_search_changed(self):
+        self._history_player = None
+        self._history_timer.start()
+
+    def _open_history_player(self, player):
+        self.history_query.setText(player.get("name") or player["id"])
+        self._history_timer.stop()
+        self._history_player = player
+        self._refresh_history()
+
     def _refresh_history(self, *_):
         if self.history_mode:
             self._refresh_rivals()
             return
         snap = self._last_snapshot
         ctx = snap.get("context") or {}
-        query = self.history_query.text().strip()
-        self.all_local.setEnabled(not query and bool((snap.get("account") or {}).get("id")))
+        query = self._history_player or self.history_query.text().strip()
+        account = snap.get("account") or {}
+        self.all_local.setEnabled(not query and bool(account.get("id")))
         show_all = self.all_local.isEnabled() and self.all_local.isChecked()
         signature = (snap.get("history_revision"), query, show_all,
-                     (snap.get("account") or {}).get("id"), ctx.get("phase"),
+                     account.get("id"), account.get("region"), ctx.get("phase"),
                      tuple(p.get("id") for p in ctx.get("participants", [])))
         if signature == self._history_signature and "history_revision" in snap:
             return
@@ -1370,6 +1700,9 @@ class MainWindow(QMainWindow):
         finally:
             self.history_table.blockSignals(False)
         self._show_history_detail()
+        if not rows:
+            self.history_empty.setText("未找到能核实该玩家身份的本地战绩。可连接客户端后查询，或清空搜索。"
+                                       if self._history_player else "暂无本地战绩。连接客户端同步，或导入你已有的战绩 JSON。")
         self.history_empty.setVisible(not rows)
         parties = self._invoke("premade_rows") or []
         party_rows = []
@@ -1380,6 +1713,7 @@ class MainWindow(QMainWindow):
             r.setdefault("id", str(i))
             party_rows.append(r)
         self.premade_table.populate(party_rows, [("names", None), ("games", _number), ("last_seen", None)])
+        self.history_views.setTabText(1, f"近期同队证据 · {len(parties)}")
         if not parties:
             self.premade_evidence.setText("暂无足够的共同对局证据。")
 
@@ -1394,24 +1728,9 @@ class MainWindow(QMainWindow):
         if not detail:
             self.history_details.setPlainText("暂无详细记录。")
             return
-        esc = lambda x: html.escape(str(x if x is not None else "—"))
-        parts = [f"<p><b>对局 {esc(detail.get('id', key))}</b><br>{esc(detail.get('started_at'))} · {esc(detail.get('region'))} · 版本 {esc(detail.get('patch'))}</p>"]
-        participants = detail.get("participants") or []
-        self.history_tabs[2].setEnabled(bool(detail.get("self_player_id") and participants))
-        mine = next((p.get("team") for p in participants if p.get("id") == detail.get("self_player_id")), "")
-        for p in participants:
-            result = "胜" if p.get("win") is True else "负" if p.get("win") is False else "未知"
-            side = "本人" if p.get("id") == detail.get("self_player_id") else (
-                "队友" if mine == p.get("team") else "对手") if mine and p.get("team") else "玩家"
-            color = "#ff9c91" if side == "对手" else "#7eedda"
-            equipment = "、".join(str(x) for x in p.get("items", [])) or "—"
-            augments = "、".join(str(x) for x in p.get("augments", [])) or "—"
-            parts.append(f"<p><b style='color:{color}'>{side}</b>　{esc(p.get('name'))} · {esc(p.get('champion'))} · "
-                         f"{result} · {esc(p.get('kills', 0))}/{esc(p.get('deaths', 0))}/{esc(p.get('assists', 0))}"
-                         f"<br><span style='color:#91a4bd'>装备　{esc(equipment)}<br>海克斯　{esc(augments)}</span></p>")
-        if not participants:
-            parts.append("<p>该记录没有参与者详情。</p>")
-        self.history_details.setHtml("".join(parts))
+        local = {**detail, "started_at": _local_date(detail.get("started_at"))}
+        mine = self.history_details.set_match(local, self._last_snapshot.get("augment_choices") or [])
+        self.history_tabs[2].setEnabled(mine)
 
     def _show_premade_detail(self):
         i = self.premade_table.currentRow()
@@ -1427,13 +1746,81 @@ class MainWindow(QMainWindow):
         else:
             self.premade_evidence.setText(str(evidence))
 
+    def _sync_stats_filters(self, context, hero_options):
+        # Seed the filters once. Subsequent client polls must not change the
+        # browsing scope or replace a hero search the user is typing.
+        if self._stats_hero_signature is None:
+            with QSignalBlocker(self.stats_band):
+                self.stats_band.setCurrentIndex(max(0, self.stats_band.findData(context.get("band"))))
+        if self._stats_hero_signature != hero_options:
+            self._replace_options(self.stats_hero, hero_options, "全英雄总榜")
+            self._stats_hero_signature = hero_options
+
+    def _stats_kind_changed(self):
+        kind = self.stats_kind.currentData()
+        with QSignalBlocker(self.stats_band), QSignalBlocker(self.stats_hero):
+            if kind == "items":
+                self._stats_saved_band = self.stats_band.currentIndex()
+                self.stats_band.setCurrentIndex(0)
+                self.stats_band.setItemText(0, "全体分段")
+            elif not self.stats_band.isEnabled():
+                self.stats_band.setItemText(0, self.band_combo.itemText(0))
+                self.stats_band.setCurrentIndex(self._stats_saved_band)
+            self.stats_band.setEnabled(kind != "items")
+            self.stats_hero.setEnabled(kind != "heroes")
+            if kind == "heroes":
+                self.stats_hero.setCurrentIndex(0)
+        self.stats_table.setColumnHidden(4, kind != "augments")
+        self._refresh_stats()
+
+    def _finish_stats_hero(self):
+        combo = self.stats_hero
+        text = combo.currentText().strip()
+        if self._refreshing or text == combo.itemText(combo.currentIndex()):
+            return
+        index = combo.findData(text)
+        if index < 0:
+            index = combo.findText(text)
+        if index < 0:
+            index = combo.findText(text + " · ", Qt.MatchFlag.MatchStartsWith)
+        if index < 0:
+            self.show_message("请从英雄范围的下拉列表中选择英雄。")
+            index = combo.currentIndex()
+        combo.setCurrentIndex(index)
+        combo.setEditText(combo.itemText(combo.currentIndex()))
+
+    @staticmethod
+    def _stats_rarity(row, item):
+        label, color = RARITY.get(row.get("rarity"), ("—", MUTED))
+        item.setText(label)
+        item.setToolTip(label)
+        item.setForeground(QColor(color))
+
     def _refresh_stats(self, *_):
         if self._refreshing:
             return
-        rows = self._invoke("stats_rows", self.stats_kind.currentData(), self.stats_query.text().strip()) or []
-        self.stats_table.populate(rows, [("name", None), ("id", None), ("win_rate", _rate), ("games", _number), ("note", None)])
+        kind = self.stats_kind.currentData()
+        if kind == "items" and not self.stats_hero.currentData() and self.stats_hero.count() > 1:
+            hero_id = (self._last_snapshot.get("context") or {}).get("champion_id")
+            with QSignalBlocker(self.stats_hero):
+                self.stats_hero.setCurrentIndex(max(1, self.stats_hero.findData(str(hero_id))))
+        hero_id = self.stats_hero.currentData()
+        rows = self._invoke("stats_rows", kind, self.stats_query.text().strip(),
+                            self.stats_band.currentData(), hero_id) or []
+
+        def decorate_name(row, item):
+            if kind != "augments":
+                item.setIcon(QIcon(bundled_pixmap(row["id"], hero=kind == "heroes")))
+
+        self.stats_table.populate(rows, [
+            ("name", None, decorate_name), ("id", None), ("win_rate", _rate), ("games", _number),
+            ("rarity", None, self._stats_rarity), ("note", None),
+        ])
+        self.stats_empty.setText("暂无可用英雄，无法查看装备排行。" if kind == "items" and not hero_id else "暂无匹配结果。")
         self.stats_empty.setVisible(not rows)
-        self.stats_note.setText(f"{len(rows)} 条结果 · 当前英雄与分段在「对局推荐」中选择。统计反映已采集样本，不代表全服实时全量。")
+        scope = self.stats_hero.itemText(self.stats_hero.currentIndex()).split(" · ")[0]
+        self.stats_note.setText(f"{scope}  ·  {self.stats_band.currentText()}  ·  {len(rows)} 条结果"
+                                "     仅统计已采集样本，可点击表头排序。")
 
     def _refresh_skills(self, *_):
         rows = self._invoke("skill_rows", self.skill_query.text().strip()) or []

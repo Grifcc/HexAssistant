@@ -314,7 +314,7 @@ class _Shop:
                 if seconds:
                     row["wait_text"] = f"静等约 {seconds} 秒"
             if not credit:
-                row["reasons"].append(f"整件标价 {price:g}，当前金币 {gold:g}，未计算已有组件抵扣")
+                row["reasons"].append("未计算已有组件抵扣")
         if credit:
             row["reasons"].append(f"已识别组件约抵扣 {credit:g} 金，同种材料仅计一次。以商店为准")
         row["cost_text"] = cost
@@ -349,6 +349,18 @@ def _choose_route(builds, shop, attributes):
     return max(viable, key=score)
 
 
+def _equipment_summary(row):
+    """One actionable line for the table. Preserve all evidence in reason."""
+    if row["reason_summary"]:
+        return row["reason_summary"]
+    if row["component_hint"]:
+        return row["component_hint"]
+    if row["route"]:
+        others = [name for name in row["route"] if name != row["name"]]
+        return "搭配" + "、".join(others)
+    return row["short_reason"]
+
+
 def recommend_items(catalog, context):
     """At most six alternatives, with core-route, single-item and rule evidence.
 
@@ -381,7 +393,7 @@ def recommend_items(catalog, context):
         destiny_scope_note = _destiny_scope_note(catalog, context) if "3081" in selected else ""
         candidates = {}
 
-        def add(item_id, priority, reason, source, short_reason, conditional=None):
+        def add(item_id, priority, reason, source, short_reason, conditional=None, *, summary=None):
             item_id = str(item_id)
             static = catalog.static_item(item_id)
             if (not static.get("name") or item_id in shop.excluded
@@ -394,12 +406,12 @@ def recommend_items(catalog, context):
                 "stat_scope": "本英雄持有装备的对局，非海克斯组合胜率",
                 "price": stats.get("price") or static.get("price") or static.get("total"),
                 "reasons": [], "sources": [], "priority": priority,
-                "short_reason": short_reason, "low_sample": bool(stats.get("low_sample")),
+                "short_reason": short_reason, "reason_summary": summary, "low_sample": bool(stats.get("low_sample")),
                 "route": route_names if item_id in route_ids else [],
                 "route_ordered": ordered and item_id in route_ids,
             })
             if priority > row["priority"]:
-                row.update(priority=priority, short_reason=short_reason)
+                row.update(priority=priority, short_reason=short_reason, reason_summary=summary)
                 row["reasons"].insert(0, reason)
             if reason not in row["reasons"]:
                 row["reasons"].append(reason)
@@ -448,8 +460,8 @@ def recommend_items(catalog, context):
             if available:
                 iid, name, why = max(available, key=lambda entry: (
                     candidates[entry[0]]["priority"], by_id[entry[0]]["games"]))
-                add(iid, 36, f"{name} · {why}（{RULE_NOTE}）",
-                    "机制规则 · 装备属性", f"{name} · {why}")
+                fit = f"{name} · {why}"
+                add(iid, 36, f"{fit}（{RULE_NOTE}）", "机制规则 · 装备属性", fit, summary=fit)
 
         # Prefer finishing a plausible item already started. Avoid promoting
         # rare purchases just because the player owns a generic cheap shard.
@@ -472,7 +484,8 @@ def recommend_items(catalog, context):
                 has_base = "1001" in shop.ids
                 boot = add(boots["id"], 33 if has_base else 31,
                            "根据本英雄鞋类持有次数选择一双，视对手控制和伤害类型调整",
-                           "鞋类持有统计（全体分段）", "升级鞋子" if has_base else "常用鞋子")
+                           "鞋类持有统计（全体分段）", "升级鞋子" if has_base else "常用鞋子",
+                           summary="根据敌方控制与伤害调整鞋类")
                 if boot:
                     boot["stat_scope"] = "本英雄全部鞋类持有记录，含装备干扰海克斯"
 
@@ -488,7 +501,8 @@ def recommend_items(catalog, context):
                     label += f" · {hint.get('band_label') or '全体分段'}"
                     add(row["item"], 100 - index,
                         "已确认命运之武器：参考公开资料的装备顺序；首件记录不能证明实际绑定的装备",
-                        label, "命运之武器 · 首件", conditional=row if empirical else None)
+                        label, "命运之武器 · 首件", conditional=row if empirical else None,
+                        summary="参考首件记录，实际绑定未知" if empirical else "参考公开资料的首件建议")
 
         if enabled:
             for rule in _rules()["rules"] + _rules()["objectives"]:
@@ -502,10 +516,17 @@ def recommend_items(catalog, context):
                     # suggestion to purchase both items for one upgrade.
                     items = sorted(items, key=lambda i: (i in route_ids, shop.quote(i)[0],
                                                          by_id.get(i, {}).get("games") or 0), reverse=True)[:1]
+                summary = rule["reason"].split("；")[0]
+                if rule.get("reward_name"):
+                    summary = f"完成「{rule['reward_name']}」任务所需"
+                elif rule["kind"] == "upgrade":
+                    summary = f"触发「{rule['augment_name']}」"
+                elif rule["kind"] == "scaling":
+                    summary = summary.split("，")[0]
                 for item_id in items:
                     priority = {"upgrade": 80, "quest": 75, "scaling": 60}[rule["kind"]]
                     add(item_id, priority, f"{rule['reason']}（{RULE_NOTE}）",
-                        "机制规则 · 已选海克斯", rule["augment_name"])
+                        "机制规则 · 已选海克斯", rule["augment_name"], summary=summary)
 
         results, seen_names = [], set()
         recommended = set()
@@ -526,6 +547,7 @@ def recommend_items(catalog, context):
             if destiny_scope_note:
                 row["reasons"].append(destiny_scope_note)
             shop.annotate(row)
+            row["reason_summary"] = _equipment_summary(row)
             if row["component_hint"]:
                 row["reasons"].insert(0, row["component_hint"])
             row["reason"] = "；".join(row["reasons"])

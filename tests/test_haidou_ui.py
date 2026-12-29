@@ -81,7 +81,7 @@ class FakeController(QObject):
     def premade_rows(self):
         return []
 
-    def stats_rows(self, kind="heroes", query=""):
+    def stats_rows(self, kind="heroes", query="", band=None, hero_id=None):
         self.calls.append(("stats_rows", kind, query))
         return [{"id": "1", "name": "测试英雄甲", "win_rate": .5, "games": 100, "note": "synthetic"}]
 
@@ -114,14 +114,16 @@ def test_snapshot_refresh_does_not_repopulate_unchanged_table(window):
     assert not win._offers_dirty
 
 
-def test_unapplied_manual_offer_is_not_replaced_by_poll(window):
+def test_valid_selection_applies_immediately_and_explicit_refresh_still_works(window):
     win, ctrl = window
     win.cards[0].selector.setCurrentIndex(win.cards[0].selector.findData("20"))
-    assert win._offers_dirty
+    assert not win._offers_dirty
+    assert ctrl.calls.count(("set_offer", ["20", "20", "30"])) == 1
     ctrl.changed.emit()
     assert win.cards[0].selector.currentData() == "20"
-    assert win.cards[0].verdict.text() == "待应用"
-    win._apply_offer()
+    assert win.cards[0].verdict.text() != "待应用"
+    win.apply_offer_button.click()
+    assert ctrl.calls.count(("set_offer", ["20", "20", "30"])) == 2
     assert ctrl.state["context"]["offer"] == ["20", "20", "30"]
     assert not win._offers_dirty
 
@@ -161,10 +163,11 @@ def test_rule_notice_source_tooltip_and_win_rate_sort(window):
     ctrl.changed.emit()
     assert not win.rule_notice.isHidden() and win.rule_notice.text() == coverage["note"]
     table = win.equipment_table
-    assert table.item(0, 5).text() == "路线+统计" and table.item(0, 5).toolTip() == source
+    assert table.item(0, 5).text() == "核心路线" and table.item(0, 5).toolTip() == source
     assert table.item(0, 6).toolTip() == "短列也可能截断建议"
     assert not table.item(0, 1).toolTip()
-    assert win._source_label("机制规则 · 装备属性 + 机制规则 · 已选海克斯") == "机制规则"
+    assert win._source_label("机制规则 · 装备属性 + 机制规则 · 已选海克斯") == "机制联动"
+    assert win._source_label("三件套统计 + 机制规则 · 装备属性") == "属性契合"
     assert win._source_label("命运之武器资料建议（非统计） · 全体") == "命运参考"
     assert win._source_label("鞋类持有统计（全体分段）") == "鞋类统计"
     coverage["enabled"] = True

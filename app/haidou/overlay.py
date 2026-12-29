@@ -1,28 +1,25 @@
 """Local HUD. Only an explicit search temporarily asks for keyboard focus."""
 from __future__ import annotations
 
-import base64
 import json
 import logging
-from functools import lru_cache
 
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QPushButton, QScrollArea,
                                QSizePolicy, QVBoxLayout, QWidget)
 
-from lolhex.data.icons import BUNDLED, bundled_icons
 from lolhex.ui.overlay import ChampSelectLayer
 from lolhex.vision import window as win
 from .badges import AboveCardBadges, free_side_width
 from .context import TRANSMUTES, pending_transmute
 from .ui import app_icon, _number, _rate
+from .visuals import RARITY, augment_description, bundled_pixmap as _icon
 
 log = logging.getLogger(__name__)
 DRAW_KEY = "HaidouEquipmentPanel"
 TOOL_FLAGS = Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
-RARITY = {"prismatic": ("棱彩", "#caadff"), "gold": ("黄金", "#f6cf7b"), "silver": ("白银", "#c1d6ea")}
 PANEL_STYLE = """
 QWidget { font-family: 'Microsoft YaHei UI', 'Segoe UI'; color: #e8f1f7; font-size: 12px; }
 QLabel, QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }
@@ -95,26 +92,6 @@ def _button(text, callback, role="", height=26):
     return btn
 
 
-@lru_cache(maxsize=1)
-def _portraits():
-    try:
-        return json.loads(BUNDLED.with_name("client_icons.json").read_text(encoding="utf-8"))["icons"]
-    except (OSError, KeyError, ValueError):
-        return {}
-
-
-@lru_cache(maxsize=128)
-def _icon(key, hero=False):
-    """Only bundled images, without a download."""
-    data = _portraits() if hero else bundled_icons().get("item", {})
-    pic = QPixmap()
-    try:
-        pic.loadFromData(base64.b64decode(data.get(str(key), "")))
-    except (ValueError, TypeError):
-        pass
-    return pic
-
-
 class _PanelFrame(QFrame):
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -133,6 +110,7 @@ class _Picker(_PanelFrame):
         self.setWindowTitle("海斗助手 · 手动记录")
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_AlwaysShowToolTips)
         self.setStyleSheet(PANEL_STYLE)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
@@ -185,6 +163,9 @@ class _Picker(_PanelFrame):
         self.search.setPlaceholderText("搜索英雄名或称号" if is_hero else "输入名称、关键词或编号")
         self.filters.setVisible(not is_hero)
         self.choices = snapshot.get("heroes" if is_hero else "augment_choices") or []
+        self.descriptions = {} if is_hero else {
+            str(row["id"]): self.panel._description(row["id"]) for row in self.choices if row.get("id")
+        }
         self.search.clear()
         self._choose_rarity(TRANSMUTES[granted_by][0] if granted_by else "")
 
@@ -215,6 +196,8 @@ class _Picker(_PanelFrame):
             item.setSizeHint(QSize(0, 28))
             item.setForeground(QColor(color))
             item.setData(Qt.UserRole, key)
+            if description := self.descriptions.get(key):
+                item.setToolTip(f"{name}\n{description}")
             if not self.is_hero and key in self.panel.selected_ids:
                 item.setText(caption + "    已选")
                 item.setFlags(Qt.NoItemFlags)
@@ -431,7 +414,8 @@ class EquipmentPanel(_PanelFrame):
         self._compact_for_cards = False
         self._keep_open = False
         self.target_hwnd = 0
-        self._target = self._anchor = self._drag = None
+        self._target = self._drag = None
+        self._anchor = getattr(controller, "overlay_anchor", None)
         self._preview = False
         self._picker_focused = False
         self._signature = self._session = None
@@ -444,6 +428,8 @@ class EquipmentPanel(_PanelFrame):
         self.setWindowFlags(TOOL_FLAGS | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        # The game retains keyboard focus while a player hovers the HUD.
+        self.setAttribute(Qt.WA_AlwaysShowToolTips)
         self.setFocusPolicy(Qt.NoFocus)
         self.setStyleSheet(PANEL_STYLE)
         self.setFixedWidth(304)
@@ -466,6 +452,11 @@ class EquipmentPanel(_PanelFrame):
         head.addWidget(self.gold)
         for label in (self.gold, self.portrait, self.hero):
             label.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.reset_pos_button = _button("归位", self._reset_position)
+        self.reset_pos_button.setFixedWidth(40)
+        self.reset_pos_button.setToolTip("恢复右侧自适应位置")
+        self.reset_pos_button.setVisible(self._anchor is not None)
+        head.addWidget(self.reset_pos_button)
         self.toggle_button = _button("−", self.toggle, "toggle")
         self.toggle_button.setFixedWidth(27)
         self.toggle_button.setToolTip("收起 / 展开建议")
@@ -719,6 +710,9 @@ class EquipmentPanel(_PanelFrame):
         self._update_opponents(opponents)
         self._reposition()
 
+    def _description(self, aid):
+        return augment_description(getattr(self.controller, "catalog", None), aid) if aid else ""
+
     def _update_augments(self, selected, current, group):
         self.selected_ids = {str(a.get("id")) for a in selected}
         self.selected.setText(f"已选 {len(selected)} · 点名称撤回" if selected else "尚未记录海克斯")
@@ -751,7 +745,7 @@ class EquipmentPanel(_PanelFrame):
                 tip = f"撤回记录「{name}」"
                 if aid in extras.values():
                     tip += "及其质变结果"
-                button.setToolTip(tip)
+                button.setToolTip("\n".join(filter(None, (self._description(aid), tip))))
         has_pick = group.get("choice") if group else any(key in self.selected_ids for key, *_ in self._recent)
         show = bool(self._recent and not has_pick)
         mode = "四选一" if len(self._recent) == 4 else "三选一"
@@ -776,7 +770,7 @@ class EquipmentPanel(_PanelFrame):
             button.setText("已记录：" + name if key in self.selected_ids else
                            f"{i + 1}   {badge}   {label}" if badge else f"{i + 1}   {label}")
             tip = f"记录第 {i + 1} 张「{name}」，不操作游戏" if key else "此卡位尚未识别"
-            button.setToolTip(f"{reason}\n{tip}" if reason else tip)
+            button.setToolTip("\n".join(filter(None, (self._description(key), reason, tip))))
 
     def _undo(self):
         self.record(self.sender().property("augmentId"), "remove_augment")
@@ -801,6 +795,16 @@ class EquipmentPanel(_PanelFrame):
         if self._target and self.isVisible():
             self.place(self._target, self.target_hwnd, self._preview, picking=picking)
 
+    def _save_anchor(self):
+        if not self._preview and hasattr(self.controller, "set_overlay_anchor"):
+            self.controller.set_overlay_anchor(self._anchor)
+
+    def _reset_position(self):
+        self._anchor = self._drag = None
+        self.reset_pos_button.hide()
+        self._save_anchor()
+        self._reposition()
+
     def eventFilter(self, obj, event):
         if obj is self.head and self._target:
             if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
@@ -811,12 +815,16 @@ class EquipmentPanel(_PanelFrame):
                 point = event.globalPosition()
                 x, y = win.cursor_pos() if self._native else (point.x() * scale, point.y() * scale)
                 r = self._target
-                self._anchor = ((x - self._drag.x() * scale - r.left) / r.width,
-                                (y - self._drag.y() * scale - r.top) / r.height)
+                left = (x - self._drag.x() * scale - r.left) / r.width
+                top = (y - self._drag.y() * scale - r.top) / r.height
+                self._anchor = (min(1.0, max(0.0, left)), min(1.0, max(0.0, top)))
                 self._reposition()
                 return True
-            if event.type() == QEvent.MouseButtonRelease:
+            if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton and self._drag is not None:
                 self._drag = None
+                if self._anchor is not None:
+                    self._save_anchor()
+                return True
         return super().eventFilter(obj, event)
 
     def place(self, rect, hwnd=0, preview=False, *, picking=None):
@@ -824,8 +832,12 @@ class EquipmentPanel(_PanelFrame):
         # particular, a secondary monitor's origin must not be scaled by DPR.
         if preview and isinstance(rect, QRect):
             rect = win.Rect(*rect.getRect())
+        if preview != self._preview:
+            self._drag = None
+            self._anchor = None if preview else getattr(self.controller, "overlay_anchor", None)
         self._target, self.target_hwnd, self._preview = rect, hwnd, preview
         self.close_preview.setVisible(preview)
+        self.reset_pos_button.setVisible(self._anchor is not None)
         if picking is None:
             picking = self.picker.isVisible()
         # Coordinates from the game are physical. Qt widget sizes are logical.
@@ -849,7 +861,8 @@ class EquipmentPanel(_PanelFrame):
                 self.gold.setVisible(self.expanded and not compact)
                 self.toggle_button.setText("−" if self.expanded and not compact else "+")
             expanded = self.expanded and not compact
-            width = min(304 if expanded else (185 if preview else 159), avail_w)
+            collapsed_width = (185 if preview else 159) + (46 if self._anchor is not None else 0)
+            width = min(304 if expanded else collapsed_width, avail_w)
             if beside and available >= self.MIN_SIDE_WIDTH and not picking:
                 width = min(width, int(available))
             self.setFixedWidth(max(130, width))

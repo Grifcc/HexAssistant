@@ -52,6 +52,7 @@ class Controller(QObject):
         self.history_revision = 0
         self.auto_connect = True
         self.auto_opponents = True
+        self.overlay_anchor: tuple[float, float] | None = None
         self.opponent_history = OpponentHistory(self)
         self._poll_failures = 0
         self._live_game_id = None
@@ -68,8 +69,11 @@ class Controller(QObject):
     def _read_preferences(self):
         try:
             pref = json.loads((self.home / "preferences.json").read_text(encoding="utf-8"))
+            if not isinstance(pref, dict):
+                return
             self.auto_connect = bool(pref.get("auto_connect", True))
             self.auto_opponents = bool(pref.get("auto_opponents", True))
+            self.overlay_anchor = self._validated_anchor(pref.get("overlay_anchor"))
             if pref.get("hero_id"):
                 self.engine.set_hero(pref["hero_id"], source="preference")
             self.set_band(pref.get("band", "all"))
@@ -81,7 +85,24 @@ class Controller(QObject):
         ctx = self.session.snapshot()
         atomic_write_text(self.home / "preferences.json", json.dumps({
             "hero_id": ctx.get("champion_id"), "band": ctx.get("band", "all"),
+            "overlay_anchor": self.overlay_anchor,
             "auto_connect": self.auto_connect, "auto_opponents": self.auto_opponents}, ensure_ascii=False))
+
+    @staticmethod
+    def _validated_anchor(value):
+        if (isinstance(value, (list, tuple)) and len(value) == 2
+                and all(type(n) in (int, float) and 0 <= n <= 1 for n in value)):
+            return tuple(value)
+        return None
+
+    def set_overlay_anchor(self, anchor):
+        anchor = self._validated_anchor(anchor)
+        if anchor != self.overlay_anchor:
+            self.overlay_anchor = anchor
+            try:
+                self._save_preferences()
+            except OSError:
+                self.message.emit("浮窗位置已调整，但无法保存到本地。")
 
     def set_auto_options(self, connect, opponents):
         self.auto_connect, self.auto_opponents = bool(connect), bool(opponents)
@@ -200,7 +221,9 @@ class Controller(QObject):
         self.changed.emit()
 
     def set_offer(self, ids):
-        self.session.set_offer(ids)
+        # An explicit manual clear also dismisses the previous group. OCR
+        # disappearance still keeps that group available for late confirmation.
+        self.session.set_offer(ids, reroll=not ids)
         self.changed.emit()
 
     def confirm_augment(self, aid, offer_id=None, index=None):
@@ -497,7 +520,11 @@ class Controller(QObject):
         self._job("history", lambda: self.repo.import_file(path), done)
 
     def history_rows(self, query="", all_local=False):
-        if not all_local and not query and self._connected and self.account.get("id"):
+        if isinstance(query, dict):
+            # Clicks on a roster carry a verified identity and region. Keep
+            # them out of the free-text name / partial match ID search.
+            rows = self.repo.player_summary(query, limit=100)["matches"]
+        elif not all_local and not query and self._connected and self.account.get("id"):
             rows = self.repo.player_summary(self.account, limit=100)["matches"]
         else:
             rows = self.repo.list_matches(query, limit=200)
@@ -520,8 +547,10 @@ class Controller(QObject):
         match = self.account_match(key)
         for p in match.get("participants", []):
             p["champion"] = self.catalog.hero_name(p.get("champion_id"))
-            p["items"] = [self.catalog.item_name(i) for i in p.get("items", [])]
-            p["augments"] = [self.catalog.augment_name(i) for i in p.get("augments", [])]
+            p["item_ids"] = p.get("items", [])
+            p["augment_ids"] = p.get("augments", [])
+            p["items"] = [self.catalog.item_name(i) for i in p["item_ids"]]
+            p["augments"] = [self.catalog.augment_name(i) for i in p["augment_ids"]]
         return match
 
     def premade_rows(self):
@@ -531,14 +560,20 @@ class Controller(QObject):
             return []
         return self.repo.premade_pairs(players, min_games=3, days=30)
 
-    def stats_rows(self, kind, query=""):
-        ctx = self.session.snapshot()
+    def stats_rows(self, kind, query="", band=None, hero_id=None):
+        """Omitted filters use the session. An empty hero ID selects all heroes."""
+        if band is None or hero_id is None:
+            ctx = self.session.snapshot()
+            if band is None:
+                band = ctx.get("band", "all")
+            if hero_id is None:
+                hero_id = ctx.get("champion_id")
         if kind == "heroes":
-            rows = self.catalog.heroes(ctx.get("band", "all"))
+            rows = self.catalog.heroes(band)
         elif kind == "augments":
-            rows = self.catalog.augments(ctx.get("champion_id"), ctx.get("band", "all"))
+            rows = self.catalog.augments(hero_id or None, band)
         elif kind == "items":
-            rows = self.catalog.equipment(ctx.get("champion_id"))
+            rows = self.catalog.equipment(hero_id)
         else:
             return []
         query = query.strip().casefold()
