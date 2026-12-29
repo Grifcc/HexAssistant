@@ -1,0 +1,599 @@
+from __future__ import annotations
+
+import copy
+import json
+import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from PySide6.QtCore import QObject, QTimer, Signal
+from . import __version__
+from .catalog import Catalog
+from .context import SessionStore
+from .engine import PersonalEngine
+from .history import Repository
+from .match_data import merge_roster
+from .opponents import OpponentHistory
+from .providers import LcuProvider, LiveProvider, LoginChanged, ProviderError
+from .recommendation import recommend_items
+from .skill import SkillStore, observed_estimate, score_from_image
+
+
+class Controller(QObject):
+    MAX_POLL_FAILURES = 3
+    changed = Signal()
+    message = Signal(str)
+    score_read = Signal(object)
+    _completed = Signal(object)
+
+    def __init__(self, home: Path, offline=False):
+        super().__init__()
+        self.home = Path(home)
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.catalog = Catalog(self.home / "data")
+        self.session = SessionStore()
+        self.repo = Repository(self.home / "history.sqlite3")
+        self.scores = SkillStore(self.home / "scores.json")
+        self.engine = PersonalEngine(self.catalog, self.session, self.home / "recognition")
+        self.offline = offline
+        state = "离线模式" if offline else "未连接"
+        self.connection = {"lcu": state, "live": state, "ocr": "未启动"}
+        self.status_text = "离线统计已就绪；可手动选择英雄与海克斯"
+        self.lcu = None
+        self.live = LiveProvider()
+        self.executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="haidou")
+        self._pending = set()
+        self._closed = False
+        self._last_poll = 0.0
+        self._last_poll_key = None
+        self._connecting = None
+        self._connected = False
+        self.account = {}
+        self.history_revision = 0
+        self.auto_connect = True
+        self.auto_opponents = True
+        self.opponent_history = OpponentHistory(self)
+        self._poll_failures = 0
+        self._live_game_id = None
+        self._last_live_time = None
+        self._eval_key = None
+        self._eval = {"slots": [], "advice": "请选择英雄与当前候选海克斯"}
+        self._items = []
+        self._completed.connect(self._finish_job)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(500)
+        self._read_preferences()
+
+    def _read_preferences(self):
+        try:
+            pref = json.loads((self.home / "preferences.json").read_text(encoding="utf-8"))
+            self.auto_connect = bool(pref.get("auto_connect", True))
+            self.auto_opponents = bool(pref.get("auto_opponents", True))
+            if pref.get("hero_id"):
+                self.engine.set_hero(pref["hero_id"], source="preference")
+            self.set_band(pref.get("band", "all"))
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _save_preferences(self):
+        from lolhex.config import atomic_write_text
+        ctx = self.session.snapshot()
+        atomic_write_text(self.home / "preferences.json", json.dumps({
+            "hero_id": ctx.get("champion_id"), "band": ctx.get("band", "all"),
+            "auto_connect": self.auto_connect, "auto_opponents": self.auto_opponents}, ensure_ascii=False))
+
+    def set_auto_options(self, connect, opponents):
+        self.auto_connect, self.auto_opponents = bool(connect), bool(opponents)
+        self._save_preferences()
+
+    def connect_at_startup(self):
+        if self.auto_connect and not self.offline and self.lcu is None and not self._closed:
+            self.connect_client()
+
+    def _job(self, key, work, done=None):
+        if key in self._pending or self._closed:
+            return
+        self._pending.add(key)
+        if key != "poll":
+            self.changed.emit()
+        def run():
+            try:
+                value, error = work(), None
+            except Exception as exc:
+                value, error = None, str(exc) or type(exc).__name__
+            if not self._closed:
+                self._completed.emit((key, value, error, done))
+        self.executor.submit(run)
+
+    def _finish_job(self, result):
+        key, value, error, done = result
+        self._pending.discard(key)
+        if self._closed:
+            return
+        try:
+            if done:
+                done(value, error)
+            elif error:
+                self.status_text = error
+                self.message.emit(error)
+        except Exception as exc:
+            self.status_text = "处理结果失败：" + str(exc)
+            self.message.emit(self.status_text)
+        if key == "poll":
+            self._publish_poll()
+        else:
+            self.changed.emit()
+
+    def _publish_poll(self, state_key=None):
+        # A poll by itself changes no controls. Continue polling on schedule,
+        # but only rebuild the active page for an actual change.
+        key = (state_key or self.engine.state_key(self.session.snapshot()),
+               self.engine.observing, self._connected, self.account.copy(),
+               self.connection.copy(), self.status_text, self.history_revision)
+        if key != self._last_poll_key:
+            self._last_poll_key = key
+            self.changed.emit()
+
+    def _tick(self):
+        if self._closed:
+            return
+        state_key = None
+        if self.engine.observing:
+            try:
+                snap = self.engine.snapshot()
+                state_key = snap.get("state_key")
+                vis = snap.get("vision", {})
+                self.connection["ocr"] = "识别中" if snap.get("game_window") else "等待游戏窗口"
+                if vis.get("blank"):
+                    self.connection["ocr"] = "截图为空：请使用无边框/窗口模式"
+            except Exception as exc:
+                self.connection["ocr"] = "识别状态异常：" + type(exc).__name__
+        # Keep the gold gap and wait estimate in step with the game clock.
+        interval = 1 if self._last_live_time is not None else 2
+        if not self.offline and (self.lcu is not None or self.engine.observing) and time.monotonic() - self._last_poll >= interval:
+            self._last_poll = time.monotonic()
+            self._poll_clients()
+        self._publish_poll(state_key)
+
+    def _recompute(self):
+        ctx = self.session.snapshot()
+        key = self.engine.state_key(ctx)
+        if key != self._eval_key:
+            with self.catalog.lock, self.catalog.store._lock:
+                last = ctx.get("last_offer") or {}
+                display = ctx if ctx["offer"] or not last else {**ctx, "offer": last["slots"]}
+                self._eval = self.engine.evaluate_context(display)
+                self._items = recommend_items(self.catalog, ctx)
+            self._eval_key = key
+        return ctx
+
+    def snapshot(self):
+        ctx = self._recompute()
+        self.opponent_history.update_live(ctx)
+        account = dict(self.account) if self._connected else {}
+        return {"version": __version__, "data": self.catalog.metadata, "connection": dict(self.connection),
+                "account": account, "opponents": self.opponent_history.rows(),
+                "score": self.scores.latest(account), "score_busy": "read-score" in self._pending,
+                "auto_connect": self.auto_connect, "auto_opponents": self.auto_opponents,
+                "observing": self.engine.observing,
+                "history_revision": self.history_revision,
+                "offline": self.offline, "connecting": self._connecting is not None,
+                "connected": self._connected, "history_busy": "history" in self._pending,
+                "busy": bool(self._pending), "context": ctx, "evaluation": copy.deepcopy(self._eval),
+                "equipment": copy.deepcopy(self._items), "heroes": self.catalog.heroes(ctx.get("band", "all")),
+                "augment_choices": self.catalog.augment_choices(),
+                "selected": [{"id": aid, "name": self.catalog.augment_name(aid)} for aid in ctx.get("confirmed_augments", [])],
+                "status_text": self.status_text}
+
+    def set_hero(self, hid):
+        if not self.catalog.store.resolve_hero(hid):
+            return
+        self.engine.set_hero(hid)
+        self._save_preferences()
+        self.changed.emit()
+
+    def set_band(self, band):
+        self.session.set_band(band)
+        self.catalog.store.set_band(band if band != "all" else None)
+        self._save_preferences()
+        self.changed.emit()
+
+    def set_offer(self, ids):
+        self.session.set_offer(ids)
+        self.changed.emit()
+
+    def confirm_augment(self, aid, offer_id=None, index=None):
+        if offer_id is not None:
+            self.engine.sync_offer()
+        self.session.confirm_augment(aid, offer_id=offer_id, index=index)
+        self.status_text = "已记录选择：" + self.catalog.augment_name(aid)
+        self.changed.emit()
+
+    def add_extra_augment(self, aid, granted_by=None):
+        if not self.session.confirm_augment(aid, extra=True, granted_by=granted_by):
+            raise ValueError("这项强化已记录")
+        self.status_text = "已记录额外强化：" + self.catalog.augment_name(aid)
+        self.changed.emit()
+
+    def remove_augment(self, aid):
+        self.session.remove_augment(aid)
+        self.changed.emit()
+
+    def reset_session(self):
+        self.session.reset()
+        self.engine.note_game(False)
+        self.engine.clear_offer()
+        self._live_game_id = None
+        self._last_live_time = None
+        self._eval_key = None
+        self.status_text = "已清空本局已选强化、候选和装备"
+        self.changed.emit()
+
+    def set_items(self, ids):
+        self.session.set_items(ids)
+        self.changed.emit()
+
+    def set_gold(self, gold):
+        self.session.set_gold(gold)
+        self.changed.emit()
+
+    def start_observation(self):
+        try:
+            self.engine.start()
+            self.connection["ocr"] = "等待游戏窗口"
+            self.status_text = "已启动本机窗口识别；候选识别后仍需确认已选强化"
+        except Exception as exc:
+            self.message.emit(str(exc))
+        self.changed.emit()
+
+    def stop_observation(self):
+        self.engine.stop()
+        self.connection["ocr"] = "已停止"
+        self.status_text = "局内识别和浮窗已关闭"
+        if self.lcu is None and not self.offline:
+            self.connection["live"] = "未连接"
+        self.changed.emit()
+
+    def scan_image(self, path):
+        before = self.session.snapshot()
+        session_id, revision = before.get("session_id"), before.get("revision")
+        def scan():
+            import cv2
+            import numpy as np
+            from lolhex.engine import augment_matcher
+            from lolhex.vision.detector import AugmentDetector
+            frame = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if frame is None:
+                raise ValueError("无法读取这张图片")
+            detector = AugmentDetector(augment_matcher(self.catalog.store, self.engine.settings))
+            offer = detector.scan_full(frame)
+            if not offer:
+                raise ValueError("没有识别到海克斯候选；可使用手动候选选择")
+            return offer.slots
+        def done(ids, error):
+            if error:
+                self.message.emit(error)
+            elif self.session.set_offer(ids, session_id=session_id, revision=revision, source="image"):
+                self.status_text = "图片识别完成；未识别卡位保持为空"
+            else:
+                self.status_text = "识别期间本局状态已变化，保留当前候选；需要时请重新识别"
+        self._job("scan", scan, done)
+
+    def refresh_data(self):
+        def work():
+            meta = self.catalog.refresh()
+            static_message = self.catalog.store.refresh_static()
+            return meta, static_message
+        def done(value, error):
+            self.status_text = error or f"统计已检查；{value[1]}"
+            self.message.emit(self.status_text)
+        self._job("data", work, done)
+
+    def _announce_lcu(self, message):
+        self.connection["lcu"] = self.status_text = message
+        self.message.emit(message)
+
+    def _disconnect_lcu(self):
+        # A reconnect can yield exactly the same account and lobby strings.
+        # Its first successful poll must still replace the connection banner.
+        self._last_poll_key = None
+        old, self.lcu = self.lcu, None
+        self.account = {}
+        self.opponent_history.clear()
+        self._connected = False
+        self._poll_failures = 0
+        if old is not None:
+            old.close()
+            self.session.update_live({"participants": [], "player_identity": None, "source": "lcu"})
+        if not self.engine.observing:
+            self.connection["live"] = "未连接"
+
+    def connect_client(self, lockfile_path=""):
+        if self._closed or self._connecting is not None:
+            return
+        if self.offline:
+            self.message.emit("离线模式不连接客户端；正常启动后可使用此功能")
+            return
+        # Invalidate the old provider before any pending poll or history reply
+        # can update the UI with the previous client's data.
+        self._disconnect_lcu()
+        self._connecting = provider = LcuProvider(lockfile_path)
+        self._announce_lcu("正在连接本机客户端…")
+        def done(value, error):
+            if provider is not self._connecting:
+                return
+            self._connecting = None
+            if error or not isinstance(value, dict) or value.get("status") != "connected":
+                provider.close()
+                message = value.get("message") if isinstance(value, dict) else None
+                self._announce_lcu(message or "客户端连接失败，请重试")
+                return
+            self.lcu, self._connected = provider, True
+            self.account = {**(value.get("identity") or {}), "region": value.get("region") or "local"}
+            self._announce_lcu(value.get("message") or "已连接本机客户端")
+            self._last_poll = time.monotonic()
+            self._poll_clients()
+        self._job("connect", provider.connect, done)
+
+    def _update_lcu_status(self, state, reason):
+        if state:
+            self._connected = True
+            if state.get("identity"):
+                self.account = {**state["identity"], "region": state.get("region") or self.account.get("region", "local")}
+            if self._poll_failures:
+                self._announce_lcu("已恢复客户端连接")
+            self._poll_failures = 0
+            phase = state.get("client_phase")
+            self.connection["lcu"] = "已连接" + (f" · {phase}" if phase else "")
+            return
+        # Suspend history queries immediately. Reuse the current connection
+        # for a limited number of polls in case the failure was transient.
+        self._connected = False
+        self._poll_failures += 1
+        reason = reason or "未收到客户端数据"
+        if self._poll_failures >= self.MAX_POLL_FAILURES:
+            self._disconnect_lcu()
+            self._announce_lcu(f"客户端连接已断开。{reason}。请重新连接")
+        else:
+            self._announce_lcu(f"客户端暂时不可用（{self._poll_failures}/{self.MAX_POLL_FAILURES}），正在重试。{reason}")
+
+    def _poll_clients(self):
+        session_id = self.session.snapshot()["session_id"]
+        provider = self.lcu
+        def work():
+            result = {}
+            readers = [("live", self.live.read)]
+            if provider is not None:
+                readers.insert(0, ("lcu", provider.current_state))
+            for key, read in readers:
+                try:
+                    result[key] = read()
+                except LoginChanged:
+                    return {"login_changed": True}
+                except ProviderError as exc:
+                    result[key + "_error"] = str(exc)
+                except Exception:
+                    result[key + "_error"] = "本机接口读取失败，请重试"
+            return result
+        def done(result, error):
+            if error or provider is not self.lcu or session_id != self.session.snapshot()["session_id"]:
+                return
+            if result.get("login_changed"):
+                path = provider.lockfile_path
+                self._disconnect_lcu()
+                self.reset_session()
+                self.connect_client(path)
+                return
+            lcu, live = result.get("lcu") or {}, result.get("live") or {}
+            if provider is not None:
+                self._update_lcu_status(lcu, result.get("lcu_error"))
+            if self.lcu is None and not self.engine.observing:
+                return
+            live_status = "已连接本局实时数据" if live else result.get("live_error", "等待进入对局")
+            if live_status == "等待进入对局" and lcu.get("phase") == "ingame":
+                live_status = "局内实时接口未就绪，正在重试"
+            self.connection["live"] = live_status
+            self._apply_live_state(lcu, live)
+        self._job("poll", work, done)
+
+    def _apply_live_state(self, lcu, live):
+        ctx = self.session.snapshot()
+        game_id = lcu.get("game_id")
+        game_time = live.get("game_time")
+        new_game = bool(game_id and self._live_game_id and game_id != self._live_game_id)
+        restarted = game_time is not None and self._last_live_time is not None and game_time + 20 < self._last_live_time
+        ended = ctx.get("phase") == "ingame" and lcu.get("client_phase") in ("EndOfGame", "PreEndOfGame", "WaitingForStats", "Lobby", "None") and not live
+        if new_game or restarted or ended:
+            self.session.reset(keep_hero=False)
+            self._last_live_time = None
+            self.engine.clear_offer()
+            self.engine.sync_hero(None, None)
+            ctx = self.session.snapshot()
+            self.status_text = "检测到对局切换，已清空上一局强化与装备"
+        if game_id:
+            self._live_game_id = game_id
+        if game_time is not None:
+            self._last_live_time = game_time
+        merged = {**lcu, **live}
+        if merged.get("phase") == "ingame" or ended:
+            self.engine.note_game(not ended)
+        if "participants" in lcu or "participants" in live:
+            merged["participants"] = merge_roster(lcu, live)
+        if lcu.get("identity"):
+            merged["player_identity"] = lcu["identity"]
+        # LCU reports the selected champion. Live may temporarily expose a
+        # transformation or possession. Use it only to fill an unknown pick.
+        merged.pop("champion_id", None)
+        previous = ctx["sources"].get("champion_id", {}).get("source")
+        manual = previous == "manual" and ctx["phase"] == "ingame"
+        hero = self.catalog.store.resolve_hero(lcu.get("champion_id"))
+        hero_source = "lcu"
+        if not hero and previous not in ("lcu", "live"):
+            hero = self.catalog.store.resolve_hero(live.get("champion_id") or live.get("champion_name"))
+            hero_source = "live"
+        if hero and not manual and not ended and merged.get("phase") != "client":
+            merged["champion_id"] = hero
+        elif previous == "preference" and merged.get("phase") in ("champ_select", "ingame"):
+            self.session.set_hero(None, source="pending", preserve_session=True)
+            self.engine.sync_hero(None, None)
+        if merged:
+            self.session.update_live(merged, session_id=ctx["session_id"], hero_source=hero_source)
+            current = self.session.snapshot()
+            if current["champion_id"]:
+                source = current["sources"].get("champion_id", {}).get("source")
+                self.engine.sync_hero(current["champion_id"], source)
+            if self._connected and self.auto_opponents and self.engine.observing and merged.get("phase") == "ingame":
+                self.opponent_history.update_live(self.session.snapshot())
+                self.opponent_history.request_all("live", automatic=True)
+
+    def query_opponent(self, key):
+        self.opponent_history.request(key)
+
+    def query_all_opponents(self, kind):
+        self.opponent_history.request_all(kind)
+        self.changed.emit()
+
+    def saved_opponents(self, match_key):
+        self.opponent_history.select_match(match_key)
+        return self.opponent_history.rows("saved")
+
+    def opponent_matches(self, key):
+        return self.opponent_history.matches(key)
+
+    def refresh_history(self, query=""):
+        if self.offline or not self._connected or self.lcu is None:
+            self.message.emit("请先在连接与设置页连接客户端，或导入战绩 JSON")
+            return
+        provider = self.lcu
+        def work():
+            try:
+                rows = provider.recent_matches(query, limit=20)
+            except ProviderError:
+                raise
+            except Exception:
+                raise ProviderError("战绩查询失败，请稍后重试") from None
+            written = 0
+            for row in rows:
+                if self._closed or provider is not self.lcu:
+                    break
+                written += self.repo.upsert_match(row)
+            return written, len(rows)
+        def done(value, error):
+            if provider is not self.lcu or not self._connected:
+                return
+            self.history_revision += 1
+            self.opponent_history.refresh_cache()
+            self.status_text = error or f"查询完成：返回 {value[1]} 场，新增或更新 {value[0]} 场"
+            self.message.emit(self.status_text)
+        self._job("history", work, done)
+
+    def import_history(self, path):
+        def done(value, error):
+            self.history_revision += 1
+            self.opponent_history.refresh_cache()
+            self.status_text = error or f"战绩导入完成：写入 {value['imported']} 场，跳过 {value['skipped']} 场"
+            self.message.emit(self.status_text)
+        self._job("history", lambda: self.repo.import_file(path), done)
+
+    def history_rows(self, query="", all_local=False):
+        if not all_local and not query and self._connected and self.account.get("id"):
+            rows = self.repo.player_summary(self.account, limit=100)["matches"]
+        else:
+            rows = self.repo.list_matches(query, limit=200)
+        for row in rows:
+            row["champion"] = self.catalog.hero_name(row.get("champion_id"))
+        return rows
+
+    def account_match(self, key):
+        match = self.repo.get_match(key)
+        if self._connected and self.account.get("id") and match:
+            # A locally cached game may have been read on another account.
+            # Label "本人" and the opposing team only from the current login.
+            match.pop("self_player_id", None)
+            if (match["region"].casefold() == self.account.get("region", "").casefold()
+                    and any(p["id"] == self.account["id"] for p in match["participants"])):
+                match["self_player_id"] = self.account["id"]
+        return match
+
+    def history_detail(self, key):
+        match = self.account_match(key)
+        for p in match.get("participants", []):
+            p["champion"] = self.catalog.hero_name(p.get("champion_id"))
+            p["items"] = [self.catalog.item_name(i) for i in p.get("items", [])]
+            p["augments"] = [self.catalog.augment_name(i) for i in p.get("augments", [])]
+        return match
+
+    def premade_rows(self):
+        ctx = self.session.snapshot()
+        players = ctx.get("participants") or None
+        if ctx.get("phase") == "ingame" and not players:
+            return []
+        return self.repo.premade_pairs(players, min_games=3, days=30)
+
+    def stats_rows(self, kind, query=""):
+        ctx = self.session.snapshot()
+        if kind == "heroes":
+            rows = self.catalog.heroes(ctx.get("band", "all"))
+        elif kind == "augments":
+            rows = self.catalog.augments(ctx.get("champion_id"), ctx.get("band", "all"))
+        elif kind == "items":
+            rows = self.catalog.equipment(ctx.get("champion_id"))
+        else:
+            return []
+        query = query.strip().casefold()
+        out = []
+        for row in rows:
+            if query and query not in str(row.get("name", "")).casefold() and query != str(row.get("id")):
+                continue
+            row = dict(row)
+            row.setdefault("note", "小样本，谨慎参考" if row.get("low_sample") else "观察统计")
+            out.append(row)
+        return out
+
+    def import_scores(self, path):
+        def done(value, error):
+            self.status_text = error or f"已导入 {value} 条带来源的预估分记录"
+            self.message.emit(self.status_text)
+        self._job("scores", lambda: self.scores.import_file(path), done)
+
+    def skill_rows(self, query=""):
+        return self.scores.list_scores(query)
+
+    def read_score_image(self, image):
+        owner = self.account.get("id")
+        def done(value, error):
+            if not self._connected or self.account.get("id") != owner:
+                return
+            if error:
+                self.message.emit("未识别到唯一的预估分，请只截取分数和标题，或手动填入")
+            else:
+                self.score_read.emit(value)
+        self._job("read-score", lambda: score_from_image(image), done)
+
+    def record_estimate(self, value, source):
+        if not self._connected:
+            raise ValueError("请先连接客户端")
+        self.scores.save_rows([observed_estimate(self.account, value, source)])
+        self.message.emit("已保存当前玩家的预估分和来源")
+        self.changed.emit()
+        return True
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        self.timer.stop()
+        self.engine.stop()
+        self._save_preferences()
+        self.live.close()
+        if self._connecting is not None:
+            self._connecting.close()
+            self._connecting = None
+        if self.lcu and hasattr(self.lcu, "close"):
+            self.lcu.close()
+        self.executor.shutdown(wait=False, cancel_futures=True)
+        def finish():
+            self.executor.shutdown(wait=True, cancel_futures=True)
+            self.repo.close()
+        threading.Thread(target=finish, name="haidou-close", daemon=True).start()

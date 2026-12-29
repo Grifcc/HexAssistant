@@ -1,0 +1,42 @@
+{
+  "schema_version": 2,
+  "patches": ["16.24"],
+  "source": "AramHex 85281b203e61 内置静态资料（16.24），按名称及描述人工核对；机制规则，不是联合胜率模型",
+  "rules": [
+    {"augment_id": "1318", "augment_name": "升级：中娅", "item_ids": ["3157"], "reason": "已确认升级：中娅，强化中娅沙漏的主动效果", "kind": "upgrade"},
+    {"augment_id": "1319", "augment_name": "升级：献祭", "item_ids": ["3068", "6664"], "reason": "已确认升级：献祭，日炎圣盾或璀璨回响可提供强化指定的献祭效果", "kind": "upgrade", "exclusive_group": "immolate"},
+    {"augment_id": "1320", "augment_name": "升级：收集者", "item_ids": ["6676"], "reason": "已确认升级：收集者，强化收集者的处决被动", "kind": "upgrade"},
+    {"augment_id": "1336", "augment_name": "升级：无尽之刃", "item_ids": ["3031"], "reason": "已确认升级：无尽之刃，需要无尽之刃触发其装备升级效果", "kind": "upgrade"},
+    {"augment_id": "1379", "augment_name": "升级：花晓之剑", "item_ids": ["124011"], "reason": "已确认升级：花晓之剑，强化指定装备的治疗效果", "kind": "upgrade"},
+    {"augment_id": "2140", "augment_name": "升级：贪欲九头蛇", "item_ids": ["3074"], "reason": "已确认升级：贪欲九头蛇，使技能命中可触发该装备的顺劈", "kind": "upgrade"},
+    {"augment_id": "2143", "augment_name": "升级：焚天", "item_ids": ["6610"], "reason": "已确认升级：焚天，强化该装备的冷却与治疗效果", "kind": "upgrade"},
+    {"augment_id": "3150", "augment_name": "升级：风暴狂涌", "item_ids": ["4646"], "reason": "已确认升级：风暴狂涌，强化该装备的风啸效果", "kind": "upgrade"},
+    {"augment_id": "1030", "augment_name": "尤里卡", "item_ids": ["3089"], "reason": "尤里卡按法术强度提供技能急速；法强装备可同时支持这一机制", "kind": "scaling", "requires_roles": ["mage"], "blocked_by": ["1206"]},
+    {"augment_id": "1129", "augment_name": "神射法师", "item_ids": ["3115"], "reason": "神射法师让普攻附加法强收益，纳什之牙兼顾法强与持续普攻", "kind": "scaling", "requires_roles": ["mage", "marksman"], "excluded_heroes": ["202"], "blocked_by": ["1206", "3018"]},
+    {"augment_id": "1181", "augment_name": "重量级打击手", "item_ids": ["3084"], "reason": "重量级打击手的普攻额外伤害随最大生命值增长；仅作为坦克路线的生命装备参考", "kind": "scaling", "requires_roles": ["tank", "fighter"]}
+  ],
+  "objectives": [
+    {"augment_id": "1152", "augment_name": "钢化你心", "kind": "quest", "item_ids": ["3084"], "reason": "先持有心之钢，再完成任务层数"},
+    {"augment_id": "1361", "augment_name": "艾卡西亚的陷落", "kind": "quest", "item_ids": ["3068", "6664"], "reward_name": "虚空献祭", "reason": "任务要求同时集齐日炎圣盾和璀璨回响"},
+    {"augment_id": "2141", "augment_name": "终极九头蛇", "kind": "quest", "item_ids": ["3074", "3748", "6698"], "reward_name": "终极九头蛇", "reason": "任务要求集齐贪欲、巨型和亵渎九头蛇"},
+    {"augment_id": "1996", "augment_name": "升级：耀光", "kind": "upgrade", "item_ids": ["3078", "3100", "3508", "6662", "2510"], "exclusive_group": "spellblade", "reason": "在耀光的合成路线中，优先考虑本英雄常见的咒刃成装"},
+    {"augment_id": "2157", "augment_name": "升级：死亡之舞", "kind": "upgrade", "item_ids": ["6333"], "reason": "升级死亡之舞后，击杀时可根据额外攻击力回复生命值"}
+  ],
+  "attribute_rules": [
+    ["1048", "珠光护手", "CriticalStrike", "技能暴击"],
+    ["3123", "珠光手镯", "CriticalStrike", "技能暴击"],
+    ["1077", "灵魂虹吸", "CriticalStrike", "暴击吸血"],
+    ["1080", "会心防御", "CriticalStrike", "暴击防御"],
+    ["1092", "易损", "CriticalStrike", "装备与持续伤害暴击"],
+    ["1328", "暴击律动", "CriticalStrike", "暴击叠攻速"],
+    ["2010", "双发快射", "OnHit", "暴击追加攻击特效"],
+    ["1056", "由心及物", "Mana", "法力转生命"],
+    ["1311", "溢流", "Mana", "最大法力收益"],
+    ["3059", "没法力，没问题", "Mana", "法力转法强"],
+    ["1098", "急急小子", "AbilityHaste", "急速转移速"],
+    ["3060", "单曲红人", "AbilityHaste", "急速提升技能伤害"],
+    ["3063", "溺水之赠礼", "Health", "额外生命转穿甲"],
+    ["3264", "秘术卫士", "SpellBlock", "额外魔抗收益"],
+    ["3265", "坚不可破", "Armor", "额外护甲收益"]
+  ]
+}

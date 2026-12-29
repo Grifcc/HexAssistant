@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.ico binary
+*.png binary
+# Preserve the bytes covered by the bundled manifest, regardless of core.autocrlf.
+app/lolhex/data/bundled/** -text
+licenses/** -text

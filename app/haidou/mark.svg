@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="rim" x1="0" y1="0" x2="0.32" y2="1">
+      <stop stop-color="#3d728a"/><stop offset=".56" stop-color="#163451"/><stop offset="1" stop-color="#040e24"/>
+    </linearGradient>
+    <radialGradient id="sky" cx=".35" cy=".19" r=".93">
+      <stop stop-color="#204a65"/><stop offset=".52" stop-color="#0c2441"/><stop offset="1" stop-color="#07132c"/>
+    </radialGradient>
+    <linearGradient id="hex" x1=".34" y1=".06" x2=".5" y2=".95">
+      <stop stop-color="#adffed"/><stop offset=".48" stop-color="#38eee5"/><stop offset="1" stop-color="#138abb"/>
+    </linearGradient>
+    <linearGradient id="sea" x1=".8" y1="0" x2=".4" y2=".95">
+      <stop stop-color="#a8fffa"/><stop offset=".27" stop-color="#22e8db"/><stop offset=".64" stop-color="#008fc7"/><stop offset="1" stop-color="#1950b6"/>
+    </linearGradient>
+    <linearGradient id="foam" x1=".65" y1="0" x2=".5" y2="1">
+      <stop stop-color="#eaffff"/><stop offset="1" stop-color="#54ffe0"/>
+    </linearGradient>
+    <linearGradient id="star" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#fffad0"/><stop offset=".45" stop-color="#ffe494"/><stop offset="1" stop-color="#ffa62b"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="250" height="250" rx="58" fill="url(#rim)"/>
+  <rect x="6" y="6" width="244" height="241" rx="55" fill="url(#sky)"/>
+  <path fill="url(#hex)" d="M34 141V87Q34 76 44 70L116 28Q126 22 137 28L164 44L144 59L126 49L57 89V126Z"/>
+  <path fill="url(#sea)" d="M31 164C62 151 69 109 106 92C132 80 163 85 177 111C145 102 119 125 129 145C141 169 188 161 221 114V160Q221 173 210 179L138 221Q127 227 115 220L47 181Q37 175 31 164Z"/>
+  <path fill="url(#foam)" d="M31 164C62 151 69 109 106 92C132 80 163 85 177 111C115 88 106 179 45 179Q37 174 31 164Z"/>
+  <path fill="url(#hex)" d="M77 198C136 189 199 168 221 114V142C203 169 166 190 126 208L126 224Q120 224 115 220Z"/>
+  <path fill="#187ead" d="M126 208L126 224Q132 225 138 221L210 179Q221 173 221 160V142C199 176 162 194 126 208Z"/>
+  <path fill="url(#star)" d="M192 27C198 56 201 61 228 68C201 75 198 80 192 108C185 80 181 75 156 68C181 61 185 56 192 27Z"/>
+</svg>

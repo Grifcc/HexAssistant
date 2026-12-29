@@ -1,0 +1,204 @@
+{
+  "inspected_at": "2026-12-28T13:43:54.5471289+08:00",
+  "scope": "HexAssistant 引用的 AramHex 源码与公开统计数据快照，以下核验记录仅反映采集时的状态",
+  "source_license": "MIT",
+  "data_license": "CC-BY-NC-4.0",
+  "source_repository": "https://github.com/czgreat/aramhex",
+  "source_commit": "85281b203e6122e14311ce0cd6ee25181c618c3f",
+  "source_version": "1.3.3",
+  "data_repository": "https://github.com/czgreat/aramhex-data",
+  "data_commit": "ef107b89301f58eeabf0082c5284adfb6ffdce31",
+  "patch": "16.24",
+  "seq": 29,
+  "snapshot_at": "2026-12-23T11:00:00+08:00",
+  "files": [
+    {
+      "path": "augments.json",
+      "bytes": 14973,
+      "sha256": "51c487b33dda8e59954720df759a968465291a90149a1f898fe99ac88e111a78",
+      "expected_sha256": "51c487b33dda8e59954720df759a968465291a90149a1f898fe99ac88e111a78",
+      "expected_bytes": 14973
+    },
+    {
+      "path": "bands/casual/hero_augments.json",
+      "bytes": 2519428,
+      "sha256": "e1da9c67c3375390faf5a5487020cbb435eb0762310bcfd20613c0231ca84c55",
+      "expected_sha256": "e1da9c67c3375390faf5a5487020cbb435eb0762310bcfd20613c0231ca84c55",
+      "expected_bytes": 2519428
+    },
+    {
+      "path": "bands/casual/hero_spells.json",
+      "bytes": 454394,
+      "sha256": "e1adf99f20e4ddabfd82f8a4ec2be6539ee404eac10cbcbb0bc18cc46d48e190",
+      "expected_sha256": "e1adf99f20e4ddabfd82f8a4ec2be6539ee404eac10cbcbb0bc18cc46d48e190",
+      "expected_bytes": 454394
+    },
+    {
+      "path": "bands/casual/heroes.json",
+      "bytes": 32213,
+      "sha256": "bc06229bc6f7a193c5cd5f492c93784c432db92d74bf43bdcf7e43ee083bd4b4",
+      "expected_sha256": "bc06229bc6f7a193c5cd5f492c93784c432db92d74bf43bdcf7e43ee083bd4b4",
+      "expected_bytes": 32213
+    },
+    {
+      "path": "bands/high/hero_augments.json",
+      "bytes": 2375259,
+      "sha256": "0df8f65a61c6e354962a5ce45b112bac648ed2cf2b239e7e02aabb28183b4866",
+      "expected_sha256": "0df8f65a61c6e354962a5ce45b112bac648ed2cf2b239e7e02aabb28183b4866",
+      "expected_bytes": 2375259
+    },
+    {
+      "path": "bands/high/hero_spells.json",
+      "bytes": 307441,
+      "sha256": "582ad5a837d7d87ef70b98d1e095872007ce3525a5b09d64dfa720b3acb86cdd",
+      "expected_sha256": "582ad5a837d7d87ef70b98d1e095872007ce3525a5b09d64dfa720b3acb86cdd",
+      "expected_bytes": 307441
+    },
+    {
+      "path": "bands/high/heroes.json",
+      "bytes": 31948,
+      "sha256": "e5484e887844c6d610a8362845947346c2e9627fb34070627ecc1eb38290115b",
+      "expected_sha256": "e5484e887844c6d610a8362845947346c2e9627fb34070627ecc1eb38290115b",
+      "expected_bytes": 31948
+    },
+    {
+      "path": "bands/mid/hero_augments.json",
+      "bytes": 2492505,
+      "sha256": "ac7706b98857770ed7a98dc8b57c3a8c569a1bd0770f77f681d958a3d899fdbd",
+      "expected_sha256": "ac7706b98857770ed7a98dc8b57c3a8c569a1bd0770f77f681d958a3d899fdbd",
+      "expected_bytes": 2492505
+    },
+    {
+      "path": "bands/mid/hero_spells.json",
+      "bytes": 411497,
+      "sha256": "d3750c37f797d29dd83d32514685f47f4ad48bdbeedf1c6f68999ed568dea87d",
+      "expected_sha256": "d3750c37f797d29dd83d32514685f47f4ad48bdbeedf1c6f68999ed568dea87d",
+      "expected_bytes": 411497
+    },
+    {
+      "path": "bands/mid/heroes.json",
+      "bytes": 32173,
+      "sha256": "53cbfd440af3548dc437d1ff79e3c10cbe4ac15a8b737a8cc13067615b1b27b2",
+      "expected_sha256": "53cbfd440af3548dc437d1ff79e3c10cbe4ac15a8b737a8cc13067615b1b27b2",
+      "expected_bytes": 32173
+    },
+    {
+      "path": "bands/top/hero_augments.json",
+      "bytes": 2375259,
+      "sha256": "0df8f65a61c6e354962a5ce45b112bac648ed2cf2b239e7e02aabb28183b4866",
+      "expected_sha256": "0df8f65a61c6e354962a5ce45b112bac648ed2cf2b239e7e02aabb28183b4866",
+      "expected_bytes": 2375259
+    },
+    {
+      "path": "bands/top/hero_spells.json",
+      "bytes": 307441,
+      "sha256": "582ad5a837d7d87ef70b98d1e095872007ce3525a5b09d64dfa720b3acb86cdd",
+      "expected_sha256": "582ad5a837d7d87ef70b98d1e095872007ce3525a5b09d64dfa720b3acb86cdd",
+      "expected_bytes": 307441
+    },
+    {
+      "path": "bands/top/heroes.json",
+      "bytes": 31948,
+      "sha256": "e5484e887844c6d610a8362845947346c2e9627fb34070627ecc1eb38290115b",
+      "expected_sha256": "e5484e887844c6d610a8362845947346c2e9627fb34070627ecc1eb38290115b",
+      "expected_bytes": 31948
+    },
+    {
+      "path": "core_builds.json",
+      "bytes": 95108,
+      "sha256": "4daaa2039d091f1b1f17f4e85d460e9c536036b64dd208444f1f6a6f6579c483",
+      "expected_sha256": "4daaa2039d091f1b1f17f4e85d460e9c536036b64dd208444f1f6a6f6579c483",
+      "expected_bytes": 95108
+    },
+    {
+      "path": "equipment_heroes.json",
+      "bytes": 16956,
+      "sha256": "92a5c4bf8af395b4f60de20b651df5c232f13106454a0c858e2fc230d51e6224",
+      "expected_sha256": "92a5c4bf8af395b4f60de20b651df5c232f13106454a0c858e2fc230d51e6224",
+      "expected_bytes": 16956
+    },
+    {
+      "path": "equipment_recommendation_heroes.json",
+      "bytes": 16911,
+      "sha256": "33ff3e6ca0dbad3ae165a5ab55fc0ebf42df6ae42d73901188392b63c9dcc9c9",
+      "expected_sha256": "33ff3e6ca0dbad3ae165a5ab55fc0ebf42df6ae42d73901188392b63c9dcc9c9",
+      "expected_bytes": 16911
+    },
+    {
+      "path": "hero_augment_items.json",
+      "bytes": 153513,
+      "sha256": "d0a87db0e17af2021dcc283271b8f0ecc3d9bc14419aa6f80bee1de6a5e7653f",
+      "expected_sha256": "d0a87db0e17af2021dcc283271b8f0ecc3d9bc14419aa6f80bee1de6a5e7653f",
+      "expected_bytes": 153513
+    },
+    {
+      "path": "hero_augments.json",
+      "bytes": 2591274,
+      "sha256": "b546b17bd46e1a325b61ed0ef63acc4b884305e724269aa8fbefab5d52b19486",
+      "expected_sha256": "b546b17bd46e1a325b61ed0ef63acc4b884305e724269aa8fbefab5d52b19486",
+      "expected_bytes": 2591274
+    },
+    {
+      "path": "hero_item_holdings.json",
+      "bytes": 3292354,
+      "sha256": "c398713428c3a7bdf33354bbc552502f63fb0b47d78f2a62b37c6e8e2d67a3c0",
+      "expected_sha256": "c398713428c3a7bdf33354bbc552502f63fb0b47d78f2a62b37c6e8e2d67a3c0",
+      "expected_bytes": 3292354
+    },
+    {
+      "path": "hero_item_recommendations.json",
+      "bytes": 1828545,
+      "sha256": "4c5fb0e796509dbb2185c6959d5f3af2b23023cbb0d3b37de87b385c8331bb27",
+      "expected_sha256": "4c5fb0e796509dbb2185c6959d5f3af2b23023cbb0d3b37de87b385c8331bb27",
+      "expected_bytes": 1828545
+    },
+    {
+      "path": "hero_items.json",
+      "bytes": 1828545,
+      "sha256": "4c5fb0e796509dbb2185c6959d5f3af2b23023cbb0d3b37de87b385c8331bb27",
+      "expected_sha256": "4c5fb0e796509dbb2185c6959d5f3af2b23023cbb0d3b37de87b385c8331bb27",
+      "expected_bytes": 1828545
+    },
+    {
+      "path": "hero_items_raw.json",
+      "bytes": 1836291,
+      "sha256": "39eb20443b057e87de7111ed211b6dd54eedff2e4f0f79731926fa72d158d235",
+      "expected_sha256": "39eb20443b057e87de7111ed211b6dd54eedff2e4f0f79731926fa72d158d235",
+      "expected_bytes": 1836291
+    },
+    {
+      "path": "hero_spells.json",
+      "bytes": 466327,
+      "sha256": "88b44592db09c7e46ab9b254a2aeda516b018d09425ac78bb9ec0e8fa0944b1f",
+      "expected_sha256": "88b44592db09c7e46ab9b254a2aeda516b018d09425ac78bb9ec0e8fa0944b1f",
+      "expected_bytes": 466327
+    },
+    {
+      "path": "heroes.json",
+      "bytes": 32327,
+      "sha256": "11a54ce4b25eff24039a1e39e9b54304477eb8ee5f050ab150c92a9c138882ad",
+      "expected_sha256": "11a54ce4b25eff24039a1e39e9b54304477eb8ee5f050ab150c92a9c138882ad",
+      "expected_bytes": 32327
+    },
+    {
+      "path": "item_metadata.json",
+      "bytes": 60862,
+      "sha256": "c80d2ab69e70e5b69b209903c1fabe277209bf0df7de741ff21344d8ed6861af",
+      "expected_sha256": "c80d2ab69e70e5b69b209903c1fabe277209bf0df7de741ff21344d8ed6861af",
+      "expected_bytes": 60862
+    },
+    {
+      "path": "meta.json",
+      "bytes": 11642,
+      "sha256": "88f77d472ed2f739b71e5b00300f34c2a8422a9615a18abe23d44efd673488d9",
+      "expected_sha256": "88f77d472ed2f739b71e5b00300f34c2a8422a9615a18abe23d44efd673488d9",
+      "expected_bytes": 11642
+    }
+  ],
+  "validation": "26 files: all SHA-256 and byte lengths match manifest",
+  "limitations": [
+    "未运行上游应用或测试套件",
+    "未连接游戏客户端或国服战绩接口",
+    "未验证实际游戏中的识别与浮窗性能"
+  ]
+}
