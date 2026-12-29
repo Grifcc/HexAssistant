@@ -185,6 +185,16 @@ def _run_desktop(args, home):
                     lines = ocr.detect(np.asarray(test_image)[:, :, ::-1].copy(), max_upscale=1.0)
                     recognized = " ".join(line.text for line in lines)
                     assert "珠光护手" in recognized, recognized
+                    # A narrow, in-memory crop without the 16:9 game layout.
+                    crop = Image.new("RGB", (690, 170), "#13273e")
+                    draw = ImageDraw.Draw(crop)
+                    font = ImageFont.truetype(str(fonts / "msyh.ttc"), 28)
+                    for i, name in enumerate(("尤里卡", "巫师式思考", "珠光护手")):
+                        x = i * 230
+                        draw.rectangle((x + 6, 6, x + 224, 164), outline="#ffd994")
+                        draw.text((x + 115, 36), name, font=font, anchor="mm", fill="#f3f8ff")
+                    crop_slots = controller.scan_frame(np.asarray(crop)[:, :, ::-1].copy())
+                    assert crop_slots == ["1030", "1097", "1048"], crop_slots
                     overlay.ensure()
                     overlay.sync()
                     window._preview_overlay()
@@ -213,7 +223,8 @@ def _run_desktop(args, home):
                               "heroes": len(snapshot["heroes"]), "augments": len(snapshot["augment_choices"]),
                               "recommendations": len(snapshot["equipment"]), "network_used": False,
                               "deferred_at_startup": deferred_modules,
-                              "ocr_smoke": recognized, "overlay_created": True, "icon_sizes": icon_sizes,
+                              "ocr_smoke": recognized, "crop_slots": crop_slots,
+                              "overlay_created": True, "icon_sizes": icon_sizes,
                               "synergy_pairs": coverage["augment_synergies"],
                               "synergy_reason": demo["slots"][0]["context_hint"],
                               "rating_preview": [row["grade"] for row in demo["slots"]],

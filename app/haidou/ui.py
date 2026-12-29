@@ -6,15 +6,16 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal, QUrl, QByteArray, QBuffer, QIODevice, QSize, QSignalBlocker
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QCompleter, QFileDialog,
+    QAbstractItemView, QAbstractSpinBox, QApplication, QComboBox, QCompleter, QFileDialog,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QPushButton, QScrollArea, QSizePolicy,
+    QListWidgetItem, QMainWindow, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTextEdit,
     QSpinBox, QSplitter, QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget, QHeaderView, QCheckBox,
 )
 
+from .champ_select import compare_champ_select
 from .context import pending_transmute
 from .history_view import MatchDetails
 from .recommendation import FIRST_GOLD_TICK, PASSIVE_GOLD_PER_SECOND
@@ -432,6 +433,9 @@ class MainWindow(QMainWindow):
         self._portrait_key = None
         self._item_metadata = None
         self._hero_signature = None
+        self._bench_signature = None
+        self._manual_bench = []
+        self._live_bench = False
         self._augment_signature = None
         self._selected_signature = None
         self._last_offer = None
@@ -439,6 +443,12 @@ class MainWindow(QMainWindow):
         self._history_signature = self._score_owner = None
         self._preview = None
         self._build()
+        self.paste_shortcut = QShortcut(QKeySequence("Ctrl+V"), self)
+        self.paste_shortcut.setAutoRepeat(False)
+        self.paste_shortcut.activated.connect(self._paste_screenshot)
+        self.pages.currentChanged.connect(self._sync_paste_shortcut)
+        QApplication.instance().focusChanged.connect(self._sync_paste_shortcut)
+        self._sync_paste_shortcut()
         self.controller.changed.connect(self.refresh)
         self.controller.message.connect(self.show_message)
         if hasattr(controller, "score_read"):
@@ -562,6 +572,9 @@ class MainWindow(QMainWindow):
             self.band_combo.addItem(name, value)
         self.band_combo.currentIndexChanged.connect(lambda _: self._set_band())
         row.addWidget(self.band_combo)
+        self.bench_toggle = _button("备战席对比", lambda: self._refresh_bench(self._last_snapshot))
+        self.bench_toggle.setCheckable(True)
+        row.addWidget(self.bench_toggle)
         row.addWidget(_button("预览浮窗", self._preview_overlay))
         row.addWidget(_button("新的一局", self._reset_session))
         top_layout.addLayout(row)
@@ -573,6 +586,8 @@ class MainWindow(QMainWindow):
         self.next_item = _label(name="banner", wrap=True)
         top_layout.addWidget(self.next_item)
         layout.addWidget(top)
+        self.bench_card = self._build_bench_card()
+        layout.addWidget(self.bench_card)
 
         toolbar = QHBoxLayout()
         self.offer_title = _label("海克斯三选一", name="sectionTitle")
@@ -586,7 +601,11 @@ class MainWindow(QMainWindow):
         self.card_count.addItem("四张候选", 4)
         self.card_count.currentIndexChanged.connect(self._count_changed)
         toolbar.addWidget(self.card_count)
-        toolbar.addWidget(_button("截图分析", self._choose_image))
+        self.scan_button = _button("截图分析", self._choose_image)
+        toolbar.addWidget(self.scan_button)
+        self.paste_button = _button("粘贴截图", self._paste_screenshot)
+        self.paste_button.setToolTip("Ctrl+V · 支持完整游戏截图或截取 1～4 张海克斯卡牌")
+        toolbar.addWidget(self.paste_button)
         self.clear_offer_button = _button("清空候选", self._clear_offer)
         self.apply_offer_button = _button("更新推荐", self._apply_offer, primary=True)
         toolbar.addWidget(self.clear_offer_button)
@@ -716,6 +735,123 @@ class MainWindow(QMainWindow):
         layout.addWidget(equip)
         layout.addStretch()
         return page
+
+    def _build_bench_card(self):
+        frame, layout = _match_card()
+        head = QHBoxLayout()
+        head.addWidget(_label("选人阶段 · 备战席英雄对比", name="sectionTitle"))
+        self.bench_info = _label(muted=True)
+        head.addWidget(self.bench_info)
+        head.addStretch()
+        self.bench_picker = _combo()
+        self.bench_picker.setMinimumWidth(168)
+        self.bench_picker.setAccessibleName("搜索对比英雄")
+        self.bench_picker.lineEdit().returnPressed.connect(self._add_bench_hero)
+        self.bench_add = _button("加入对比", self._add_bench_hero)
+        self.bench_clear = _button("清空", self._clear_bench)
+        for control in (self.bench_picker, self.bench_add, self.bench_clear):
+            head.addWidget(control)
+        layout.addLayout(head)
+        table = self.bench_table = DataTable(["英雄", "胜率", "排名", "评级", "核心海克斯 · 至少 250 局", "本地推荐"])
+        table.setSortingEnabled(False)
+        table.setIconSize(QSize(32, 32))
+        table.verticalHeader().setDefaultSectionSize(46)
+        table.horizontalHeader().setStretchLastSection(False)
+        table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        for index, width in ((0, 148), (1, 74), (2, 64), (3, 56), (5, 120)):
+            table.setColumnWidth(index, width)
+        table.horizontalHeaderItem(3).setToolTip("以 50% 为基准，结合胜率的 95% Wilson 区间分为 S、A、B、C、D 档。")
+        layout.addWidget(table)
+        self.bench_empty = _label(muted=True, wrap=True)
+        layout.addWidget(self.bench_empty)
+        frame.hide()
+        return frame
+
+    def _add_bench_hero(self):
+        hid = _key(self.bench_picker)
+        current = self._last_snapshot["context"].get("champion_id")
+        if not hid:
+            self.show_message("请从搜索结果中选择对比英雄。")
+        elif hid == current or hid in self._manual_bench:
+            self.show_message("这位英雄已在对比中。")
+        elif len(self._manual_bench) >= 16:
+            self.show_message("最多可添加 16 位对比英雄，请先清空再添加。")
+        else:
+            self._manual_bench.append(hid)
+            self.bench_picker.setCurrentIndex(0)
+            self._refresh_bench(self._last_snapshot)
+
+    def _clear_bench(self):
+        self._manual_bench.clear()
+        self._refresh_bench(self._last_snapshot)
+
+    def _select_bench_hero(self, hid):
+        if not self._live_bench and hid in self._manual_bench:
+            previous = self._last_snapshot["context"].get("champion_id")
+            self._manual_bench.remove(hid)
+            if previous and previous not in self._manual_bench:
+                self._manual_bench.append(previous)
+        self._resume_offer_sync()
+        self._invoke("set_hero", hid)
+        if self._last_snapshot["context"].get("champion_id") == hid:
+            self.show_message("已切换助手推荐英雄。游戏内的选择需自行操作。")
+
+    def _refresh_bench(self, snap):
+        context = snap.get("context") or {}
+        current = context.get("champion_id")
+        live_ids = context.get("bench_champion_ids") or []
+        live = context.get("phase") == "champ_select" and bool(current or live_ids)
+        if live != self._live_bench:
+            self._live_bench = live
+            self._manual_bench.clear()
+            self.bench_toggle.setChecked(live)
+        self.bench_card.setVisible(self.bench_toggle.isChecked())
+        if not self.bench_toggle.isChecked():
+            return
+        ids = live_ids if live else self._manual_bench
+        data = snap.get("data") or {}
+        key = (live, current, tuple(ids), context.get("band"), data.get("patch"), data.get("seq"),
+               data.get("static_patch"), self.devicePixelRatioF())
+        if key == self._bench_signature:
+            return
+        for control in (self.bench_picker, self.bench_add, self.bench_clear):
+            control.setVisible(not live)
+        self.bench_clear.setEnabled(bool(self._manual_bench))
+        self.bench_info.setText(self.band_combo.currentText() + (" · 含队友已选，仅切换助手推荐" if live else ""))
+        catalog = self.controller.catalog
+        with catalog.lock, catalog.store._lock:
+            rows = compare_champ_select(catalog, {**context, "bench_champion_ids": ids})
+        self._bench_signature = key
+        self.bench_empty.setVisible(not rows)
+        self.bench_empty.setText("当前分段暂无可比较的英雄数据。" if live or ids or current else
+                                 "选择当前英雄，或在右侧搜索英雄加入对比。")
+        table = self.bench_table
+        table.setVisible(bool(rows))
+        table.populate(rows, [
+            ("name", None), ("win_rate", _rate), ("rank", lambda n: f"#{n}"), ("tier_grade", None),
+            ("top_augments", lambda items: " · ".join(a["name"] for a in items) or "暂无足够样本"),
+        ])
+        for i, hero in enumerate(rows):
+            hid = hero["id"]
+            name = table.item(i, 0)
+            name.setIcon(QIcon(_portrait(hid, self.devicePixelRatioF())))
+            name.setToolTip(f"{hero['name']} · {hero['title']}")
+            table.item(i, 1).setToolTip(f"{_number(hero['games'])} 局 · {_rate(hero['win_rate'])}")
+            table.item(i, 4).setToolTip("\n".join(
+                f"{a['name']}  {RARITY.get(a['rarity'], ('',))[0]}  {_rate(a['win_rate'])}"
+                for a in hero["top_augments"]))
+            if hero["is_current"]:
+                for col in range(5):
+                    table.item(i, col).setForeground(QColor("#78f0d9"))
+                action = _label("当前英雄", name="connected")
+                action.setAlignment(Qt.AlignCenter)
+            else:
+                action = _button("设为当前英雄", lambda checked=False, h=hid: self._select_bench_hero(h))
+                action.setToolTip(f"只将助手的推荐切换为{hero['name']}，不会操作游戏。")
+            table.setCellWidget(i, 5, action)
+        height = table.verticalHeader().defaultSectionSize() * min(6, len(rows))
+        table.setFixedHeight(table.horizontalHeader().sizeHint().height() + height + 2 * table.frameWidth())
+        table.scrollToTop()
 
     def _build_history_page(self):
         page = QWidget()
@@ -967,6 +1103,9 @@ class MainWindow(QMainWindow):
         controls.addWidget(_button("选择截图分析", self._choose_image))
         controls.addStretch()
         ol.addLayout(controls)
+        self.hotkeys_enabled = QCheckBox("启用局内无焦点快捷键（观察期间：Alt+1~4 记录选牌、Alt+Z 撤回、Alt+H 折叠浮窗）")
+        self.hotkeys_enabled.clicked.connect(lambda checked: self._invoke("set_hotkeys_enabled", checked))
+        ol.addWidget(self.hotkeys_enabled)
         self.observation_detail = _label("屏幕识别尚未启动。", muted=True)
         ol.addWidget(self.observation_detail)
         layout.addWidget(observation)
@@ -1069,16 +1208,42 @@ class MainWindow(QMainWindow):
             except SkillError as exc:
                 self.show_message(str(exc))
             return
+        data = self._clipboard_png(image, "请只截取含标题和分数的部分。")
+        if data:
+            self._invoke("read_score_image", data)
+            self.show_message("正在本机识别分数…")
+
+    def _clipboard_png(self, image, hint):
         if image.width() * image.height() > 24_000_000:
-            self.show_message("图片过大，请只截取含标题和分数的部分。")
+            self.show_message("图片过大，" + hint)
             return
         data = QByteArray()
         buf = QBuffer(data)
-        buf.open(QIODevice.WriteOnly)
-        image.save(buf, "PNG")
+        ok = buf.open(QIODevice.WriteOnly) and image.save(buf, "PNG")
         buf.close()
-        self._invoke("read_score_image", bytes(data))
-        self.show_message("正在本机识别分数…")
+        if not ok:
+            self.show_message("无法读取剪贴板图片，请重新截图。")
+            return
+        return bytes(data)
+
+    def _sync_paste_shortcut(self, *_):
+        focus = QApplication.focusWidget()
+        editing = (isinstance(focus, (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit))
+                   or isinstance(focus, QComboBox) and focus.isEditable())
+        self.paste_shortcut.setEnabled(self.pages.currentIndex() == 0 and not editing)
+
+    def _paste_screenshot(self):
+        if self._last_snapshot.get("scan_busy"):
+            self.show_message("正在识别上一张截图，请稍候。")
+            return
+        image = QApplication.clipboard().image()
+        if image.isNull():
+            self.show_message("剪贴板中没有图片。可用 Win+Shift+S 截取海克斯卡牌后再粘贴。")
+            return
+        data = self._clipboard_png(image, "请缩小范围，只截取候选卡牌。")
+        if data:
+            self._resume_offer_sync()
+            self._invoke("scan_clipboard_image", data)
 
     def _save_score(self):
         value = self.score_edit.text().strip()
@@ -1115,6 +1280,7 @@ class MainWindow(QMainWindow):
             widget.setEnabled(bool(account.get("id")) and not snap.get("score_busy"))
         self.auto_connect.setChecked(snap.get("auto_connect", True))
         self.auto_opponents.setChecked(snap.get("auto_opponents", True))
+        self.hotkeys_enabled.setChecked(snap.get("hotkeys_enabled", True))
         self.auto_connect.setEnabled(not snap.get("offline"))
         self.auto_opponents.setEnabled(not snap.get("offline"))
 
@@ -1138,6 +1304,7 @@ class MainWindow(QMainWindow):
         self._last_offer = None
 
     def _reset_session(self):
+        self._manual_bench.clear()
         self._resume_offer_sync()
         self._invoke("reset_session")
 
@@ -1379,6 +1546,10 @@ class MainWindow(QMainWindow):
             account = snap["account"]
             self.connection_detail.setText(f"当前玩家：{account.get('name', '—')}  ·  {_account_line(account)}\n" + self.connection_detail.text())
         self.observation_detail.setText(f"屏幕识别：{self._status_text(connection.get('ocr'))}")
+        scanning = snap.get("scan_busy", False)
+        self.scan_button.setEnabled(not scanning)
+        self.paste_button.setEnabled(not scanning)
+        self.scan_button.setText("识别中…" if scanning else "截图分析")
         observing = bool(snap.get("observing"))
         self.overlay_switch.setText("关闭局内浮窗" if observing else "开启局内浮窗")
         self.start_button.setEnabled(not observing)
@@ -1397,6 +1568,7 @@ class MainWindow(QMainWindow):
         hid = str(context.get("champion_id") or "")
         if signature != self._hero_signature:
             self._replace_options(self.hero_combo, hero_options, "搜索并选择英雄", hid)
+            self._replace_options(self.bench_picker, hero_options, "搜索对比英雄")
             self._hero_signature = signature
         elif not self.hero_combo.hasFocus() and not self.hero_combo.lineEdit().hasFocus():
             i = self.hero_combo.findData(hid)
@@ -1409,6 +1581,7 @@ class MainWindow(QMainWindow):
         b = self.band_combo.findData(context.get("band") or "all")
         if b >= 0:
             self.band_combo.setCurrentIndex(b)
+        self._refresh_bench(snap)
         self._sync_stats_filters(context, signature)
         choices = snap.get("augment_choices") or []
         aug_options = [(str(a["id"]), str(a.get("name") or a["id"])) for a in choices]

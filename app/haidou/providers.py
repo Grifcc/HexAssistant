@@ -17,6 +17,7 @@ from pathlib import Path
 
 import requests
 
+from .context import bench_champion_ids, normalize_champion_id
 from .history import HistoryError, normalize_match, number, text, unpack_matches
 from .match_data import UNKNOWN, full_riot_id, hidden, merge_roster, public_name, public_puuid, queryable, valid_id
 
@@ -370,7 +371,7 @@ def _client_member(row, team, identity):
     if not pid and not full_riot_id(name):
         return None
     return {"id": pid, "name": name, "team": team, "source": "lcu",
-            "champion_id": valid_id(row.get("championId")), "isBot": bool(row.get("isBot"))}
+            "champion_id": normalize_champion_id(row.get("championId")), "isBot": bool(row.get("isBot"))}
 
 
 def _history_target(query, identity, region, read):
@@ -607,14 +608,17 @@ class LcuProvider:
                         roster.append(row)
         if phase == "ChampSelect":
             select = self._game_info("/lol-champ-select/v1/session")
+            context["bench_champion_ids"] = []
             if isinstance(select, dict):
                 local_cell = select.get("localPlayerCellId")
                 team = select.get("myTeam")
-                for p in team if isinstance(team, list) else []:
-                    if not isinstance(p, dict):
-                        continue
-                    if local_cell is not None and p.get("cellId") == local_cell and p.get("championId"):
-                        context["champion_id"] = str(p["championId"])
+                team = [p for p in team if isinstance(p, dict)] if isinstance(team, list) else []
+                # Compare ally assignments without resolving any hidden identities.
+                context["bench_champion_ids"] = bench_champion_ids(select.get("benchChampions"), team)
+                for p in team:
+                    hid = normalize_champion_id(p.get("championId"))
+                    if local_cell is not None and p.get("cellId") == local_cell and hid:
+                        context["champion_id"] = hid
                     if p.get("puuid") == self.identity["id"] or p.get("nameVisibilityType") == "VISIBLE":
                         row = _client_member(p, "ally", self.identity)
                         if row:

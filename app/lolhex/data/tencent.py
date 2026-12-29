@@ -166,6 +166,7 @@ def parse_items(raw: dict) -> dict[str, dict]:
             "icon": it.get("iconPath", ""),
             "desc": it.get("plaintext") or "",
             "price": _i(it.get("total")),
+            "from": [str(x) for x in (it.get("from") or []) if str(x).isdigit()],
         }
     return out
 

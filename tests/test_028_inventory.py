@@ -12,14 +12,14 @@ def catalog(tmp_path_factory):
     return Catalog(tmp_path_factory.mktemp("inventory"))
 
 
-def test_duplicate_slots_block_new_components_but_credit_each_id_once(catalog):
+def test_duplicate_slots_block_new_components_but_credit_both_required_rods(catalog):
     session = SessionStore()
     session.update_live({"items": [0, {"itemID": 1058}, "1058", None, 1036, 1036, 1036, 1036]})
     snapshot = session.snapshot()
     assert snapshot["items"] == ["1058", "1058", "1036", "1036", "1036", "1036"]
     shop = _Shop(catalog, snapshot, set(), True)
     assert shop.no_free_slot and not shop.full
-    assert shop.quote("3089")[0] == catalog.item_metadata()["1058"]["total"]
+    assert shop.quote("3089")[0] == 2 * catalog.item_metadata()["1058"]["total"]
     session.set_items([0] + [1036] * 17)
     assert session.snapshot()["items"] == ["1036"] * 16
 

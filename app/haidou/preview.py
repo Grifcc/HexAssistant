@@ -7,6 +7,7 @@ from .recommendation import evaluate_offer, recommend_items
 class Preview:
     def __init__(self, controller, count=3):
         self.catalog = controller.catalog
+        self.hotkeys_enabled = controller.hotkeys_enabled
         source = controller.session.snapshot()
         self.session = SessionStore()
         self.session.set_hero(source.get("champion_id") or "1")
@@ -48,7 +49,8 @@ class Preview:
                     "selected": [{"id": i, "name": self.catalog.augment_name(i)} for i in state["confirmed_augments"]],
                     "evaluation": evaluate_offer(self.catalog, state),
                     "equipment": recommend_items(self.catalog, state),
-                    "opponents": self._opponents, "preview": True}
+                    "opponents": self._opponents, "preview": True,
+                    "hotkeys_enabled": self.hotkeys_enabled}
 
     def opponent_matches(self, key):
         return self._records.matches(key)

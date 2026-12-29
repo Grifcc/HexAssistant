@@ -23,7 +23,8 @@ compact_icons(data / packed.name, packed)
 files = [(str(p), "lolhex/data") for p in data.glob("*.json") if p.name != packed.name]
 files += [(str(packed), "lolhex/data"), (str(data / "*.pem"), "lolhex/data"),
           (str(data / "bundled"), "lolhex/data/bundled"), (str(root / "licenses"), "licenses")]
-files += [(str(local / n), "haidou") for n in ["haidou.ico", "rules.json", "synergies.json", "riotgames.pem"]]
+files += [(str(local / n), "haidou")
+          for n in ["haidou.ico", "rules.json", "synergies.json", "item_recipes.json", "riotgames.pem"]]
 files += [(str(root / n), "licenses") for n in ("LICENSE", "NOTICE.md")]
 files += collect_data_files("rapidocr") + copy_metadata("rapidocr") + copy_metadata("onnxruntime")
 binaries = [(str(lib / "rapidfuzz.libs" / "*.dll"), "rapidfuzz.libs"),

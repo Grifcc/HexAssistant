@@ -52,15 +52,15 @@ class PersonalEngine(Engine):
     def set_hero(self, hero_key, *, source="manual"):
         hid = self.store.resolve_hero(hero_key)
         if hid:
-            playing = self.session.snapshot()["phase"] == "ingame"
-            self.session.set_hero(hid, source=source, preserve_session=playing)
+            phase = self.session.snapshot()["phase"]
+            self.session.set_hero(hid, source=source, preserve_session=phase in ("ingame", "champ_select"))
             self.sync_hero(hid, source)
 
     def sync_hero(self, hid, source):
         # Preferences and repeated client polls are not manual overrides.
         # Only a change of champion should issue a new background prefetch.
         with self._lock:
-            self._manual_hero = source == "manual"
+            self._manual_hero = source in ("manual", "comparison")
             if self.state["hero_id"] == hid:
                 self.state.update(hero_source=source, hero_candidates=[])
                 return
@@ -71,7 +71,7 @@ class PersonalEngine(Engine):
             super().set_hero(None)
 
     def _set_hero_auto(self, hid, source):
-        if source == "ocr" and self.state.get("hero_source") in ("lcu", "live", "manual"):
+        if source == "ocr" and self.state.get("hero_source") in ("lcu", "live", "manual", "comparison"):
             return
         super()._set_hero_auto(hid, source)
 
@@ -134,7 +134,9 @@ class PersonalEngine(Engine):
             snap["offer"] = None
             snap["evaluation"] = None
         self._previous_phase = phase
-        if phase:
+        # Window detection only knows that the client exists. Keep the more
+        # precise LCU phase and bench until gameflow changes or disconnects.
+        if phase and not (phase == "client" and self.session.snapshot()["phase"] == "champ_select"):
             self.session.update_live({"phase": phase, "source": "ocr"})
         if snap.get("hero_source") == "preference" and (snap.get("champ_select") or phase == "ingame"):
             self.session.set_hero(None, source="pending", preserve_session=True)
@@ -143,7 +145,7 @@ class PersonalEngine(Engine):
         elif snap.get("hero_id") and snap.get("hero_source") in (None, "ocr"):
             ctx = self.session.snapshot()
             source = ctx["sources"].get("champion_id", {}).get("source")
-            if source in ("lcu", "live", "manual") and ctx["champion_id"]:
+            if source in ("lcu", "live", "manual", "comparison") and ctx["champion_id"]:
                 self.sync_hero(ctx["champion_id"], source)
             else:
                 self.session.set_hero(snap["hero_id"], source="ocr", preserve_session=phase == "ingame")

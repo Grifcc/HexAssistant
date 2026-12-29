@@ -56,6 +56,27 @@ def _item_ids(values):
     return result
 
 
+def normalize_champion_id(value):
+    """LCU uses positive numeric IDs for assignments and 0/-1 for empty slots."""
+    value = str(value).strip()
+    return value.lstrip("0") if value.isascii() and value.isdigit() and len(value) <= 10 else ""
+
+
+def bench_champion_ids(*groups):
+    """Keep first occurrences, with actual bench slots ahead of team assignments."""
+    result = []
+    for group in groups:
+        if not isinstance(group, (list, tuple)):
+            continue
+        for value in group:
+            hid = normalize_champion_id(value.get("championId") if isinstance(value, dict) else value)
+            if hid and hid not in result:
+                result.append(hid)
+                if len(result) == 16:
+                    return result
+    return result
+
+
 class SessionStore:
     """Mutations are atomic; expected session/revision guards discard late work.
 
@@ -74,6 +95,7 @@ class SessionStore:
             "revision": revision,
             "game_id": None,
             "champion_id": champion_id,
+            "bench_champion_ids": [],
             "band": band,
             "phase": "idle",
             "queue_id": None,
@@ -285,6 +307,8 @@ class SessionStore:
             clean["player_identity"] = deepcopy(data["player_identity"])
         if "phase" in data:
             clean["phase"] = str(data["phase"])[:40]
+        if "bench_champion_ids" in data:
+            clean["bench_champion_ids"] = bench_champion_ids(data["bench_champion_ids"])
         observed_at = _number(data.get("observed_at"), maximum=1e13)
         if observed_at is None:
             observed_at = time.time()
@@ -309,6 +333,11 @@ class SessionStore:
                 self._state = self._empty(
                     next_hero, self._state["band"], self._state["revision"]
                 )
+            if clean.get("phase", self._state["phase"]) != "champ_select":
+                # A mixed LCU + Live response can carry an old bench into the game.
+                clean.pop("bench_champion_ids", None)
+                if self._state["bench_champion_ids"]:
+                    clean["bench_champion_ids"] = []
             changed = changed_game or changed_hero
             for key, value in clean.items():
                 if self._state.get(key) != value:

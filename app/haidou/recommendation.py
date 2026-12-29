@@ -6,6 +6,7 @@ Item completion rates are descriptive outcomes, not causal purchase effects.
 """
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import nullcontext
 from copy import deepcopy
 from functools import lru_cache
@@ -41,6 +42,11 @@ def passive_wait_seconds(shortfall, game_time=None):
 @lru_cache(maxsize=1)
 def _rules():
     return json.loads(Path(__file__).with_name("rules.json").read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=1)
+def _item_recipes():
+    return json.loads(Path(__file__).with_name("item_recipes.json").read_text(encoding="utf-8"))
 
 
 def _patch(value):
@@ -209,6 +215,7 @@ class _Shop:
         # Manual trials, previews and Live-only sessions assume Mayhem.
         self.mayhem = queue in ("", "0") or queue in MAYHEM_QUEUES
         self.ids, self.names = _owned(catalog, context)
+        self.owned_counts = Counter(str(i) for i in context.get("items", []) if i)
         self.meta = catalog.item_metadata() if hasattr(catalog, "item_metadata") else {}
         # Count actual items before expanding any ownership aliases or
         # consumed quest items. Those are filters, not additional slots.
@@ -216,16 +223,17 @@ class _Shop:
                          if is_finished_item(iid, self.meta.get(iid) or catalog.static_item(iid))}
         self.ingredients = {}
         self.boots = set()
-        data_patch = _patch(catalog.metadata.get("patch"))
-        same_patch = data_patch == _patch(context.get("patch") or data_patch)
+        metadata = catalog.metadata
+        data_patch = _patch(metadata.get("patch"))
+        same_patch = bool(data_patch) and data_patch == _patch(context.get("patch") or data_patch)
         for iid, meta in self.meta.items():
             if meta.get("name") in self.names:
                 self.ids.add(iid)
             if "Boots" in meta.get("types", []) and iid != "1001":
                 self.boots.update([iid, *meta.get("into", [])])
             if same_patch:
-                for target in meta.get("into", []):
-                    self.ingredients.setdefault(str(target), []).append(iid)
+                for target in dict.fromkeys(map(str, meta.get("into", []))):
+                    self.ingredients.setdefault(target, []).append(iid)
         # A stacked tear item counts as its original finished item. A spent
         # armguard still composes into Zhonya's but cannot be bought separately.
         known_recipes = same_patch and data_patch in _rules()["patches"]
@@ -235,7 +243,9 @@ class _Shop:
                     self.ids.add(base)
             if "2421" in self.ids:
                 self.ids.add("2420")
+                self.owned_counts["2420"] += self.owned_counts.pop("2421", 0)
             self.ingredients["3157"] = [i for i in self.ingredients.get("3157", []) if i != "2421"]
+        self.recipes = self._exact_recipes(catalog, data_patch, metadata.get("static_patch")) if same_patch else {}
         self.has_boots = bool(self.ids & self.boots) or (enabled and "1343" in selected)
         self.full = len(self.complete) + bool(self.ids & self.boots) >= 6
         self.boots_only = len(self.complete) == 5 and "1001" in self.ids
@@ -262,29 +272,54 @@ class _Shop:
                     self.ids.update(rule["item_ids"])
         self.excluded = set().union(*(group for group in self.families if group & self.ids))
         self._quotes = {}
+        self._estimated = set()
+
+    def _exact_recipes(self, catalog, data_patch, static_patch):
+        """Check quantities against the active graph, including refreshed data."""
+        table = _item_recipes()
+        pinned = table["recipes"] if data_patch == table["patch"] else {}
+        same_static = data_patch == _patch(static_patch)
+        recipes = {}
+        for target, edges in self.ingredients.items():
+            parent = self.meta.get(target)
+            if not parent or not parent.get("total"):
+                continue
+            recipe = pinned.get(target)
+            parts = recipe["from"] if recipe else parent.get("from")
+            if not parts and same_static:
+                static = catalog.static_item(target)
+                if static.get("price", parent["total"]) == parent["total"]:
+                    parts = static.get("from")
+            if not parts or set(parts) != set(edges):
+                continue
+            base = parent["total"] - sum(self.meta[c].get("total") or 0 for c in parts)
+            if base >= 0 and (not recipe or base == recipe["base"]):
+                recipes[target] = parts
+        return recipes
 
     def quote(self, target):
-        """Estimate remaining price and affordable components for one alternative.
-
-        The snapshot records 'into' edges but not quantities. Never give a
-        second discount for a shared child, or for parts of an owned parent.
-        """
+        """Consume each real slot once per alternative, before expanding its parts."""
         if target in self._quotes:
             return self._quotes[target]
-        used = set()
+        remaining = self.owned_counts.copy()
         options = []
 
         def walk(iid, path):
             total = self.meta.get(iid, {}).get("total") or 0
-            if not total or iid in path or iid in used:
+            if not total or iid in path:
                 return 0
-            if iid in self.ids:
-                used.add(iid)
+            if remaining[iid]:
+                remaining[iid] -= 1
                 return total
-            credit = sum(walk(child, path | {iid}) for child in self.ingredients.get(iid, []))
-            if credit >= total:
+            parts = self.recipes.get(iid)
+            if not parts:
+                parts = self.ingredients.get(iid, [])
+                if parts:
+                    self._estimated.add(target)
+            credit = sum(walk(child, path | {iid}) for child in parts)
+            if credit > total or (credit == total and iid not in self.recipes):
                 return 0  # incomplete or incompatible metadata
-            if iid != target and self.meta[iid].get("name"):
+            if iid != target and credit < total and self.meta[iid].get("name"):
                 options.append((total - credit, iid, credit))
             return credit
 
@@ -301,7 +336,9 @@ class _Shop:
         credit, options = self.quote(row["id"])
         remaining = price - credit
         row["remaining_price"] = remaining
-        cost = f"合成约 {remaining:g} 金" if credit else f"整件 {price:g} 金"
+        estimated = row["id"] in self._estimated
+        label = "合成约" if estimated else "合成"
+        cost = f"{label} {remaining:g} 金" if credit else f"整件 {price:g} 金"
         if gold is not None:
             shortfall = max(0, remaining - gold)
             gap = math.ceil(shortfall)
@@ -316,7 +353,10 @@ class _Shop:
             if not credit:
                 row["reasons"].append("未计算已有组件抵扣")
         if credit:
-            row["reasons"].append(f"已识别组件约抵扣 {credit:g} 金，同种材料仅计一次。以商店为准")
+            if estimated:
+                row["reasons"].append(f"配方数量缺失时每种材料按一件估算，约抵扣 {credit:g} 金，以商店为准")
+            else:
+                row["reasons"].append(f"按配方所需件数抵扣已有组件 {credit:g} 金，以商店为准")
         row["cost_text"] = cost
         if not options or (gold is not None and gold >= remaining):
             return

@@ -19,6 +19,7 @@ HexAssistant（海斗助手）是独立维护的 Windows 桌面项目，使用�
 
 ## 其他材料
 
+- [16.24 装备配方](app/haidou/item_recipes.json)取自 [Riot Data Dragon 16.24.1](https://ddragon.leagueoflegends.com/cdn/16.24.1/data/zh_CN/item.json)，与 [CommunityDragon 16.24](https://raw.communitydragon.org/16.24/plugins/rcp-be-lol-game-data/global/default/v1/items.json) 及内置装备数据核对。[生成脚本](tools/build_item_recipes.py)保留直接组件的重复数量与合成费。
 - 游戏名称、角色、美术、图标与相关静态资料的权利归 Riot Games、腾讯及相应权利人所有。包括 `app/lolhex/data/` 下的英雄、装备、强化资料与图标。它们不随本项目源码重新授权。构建时仅合并字节相同的装备和技能图标，保留原始内容及编号。
 - [Riot 本机接口证书](app/haidou/riotgames.pem)来自 [Riot Games](https://static.developer.riotgames.com/docs/lol/riotgames.pem)。[上游 CA 合集](app/lolhex/data/cacert.pem)沿用 AramHex 对 certifi 的调整，详见文件头和 [certifi 许可声明](licenses/certifi-MPL-2.0.txt)，适用 [MPL 2.0](https://www.mozilla.org/MPL/2.0/)。
 - [Python 依赖清单](requirements-lock.txt)列出经过测试的版本。Qt for Python、RapidOCR、PaddleOCR 模型、ONNX Runtime、OpenCV 等组件各自保留其许可。若自行分发构建产物，请核对所包含组件的许可和再分发要求。

@@ -554,6 +554,8 @@ class EquipmentPanel(_PanelFrame):
         body.addWidget(self.notice)
         outer.addWidget(self.body)
         self.picker = _Picker(self)
+        if hasattr(controller, "toggle_hud"):
+            controller.toggle_hud.connect(self.toggle)
 
     def _set_page(self, opponents):
         self.build_tab.setChecked(not opponents)
@@ -687,7 +689,8 @@ class EquipmentPanel(_PanelFrame):
         gold = context.get("gold")
         signature = json.dumps([hero, context.get("band"), int(gold) if gold is not None else None,
                                 current, group, bool(context.get("offer")), selected,
-                                context.get("extra_augments"), items, opponents], default=str)
+                                context.get("extra_augments"), items, opponents,
+                                snapshot.get("hotkeys_enabled"), snapshot.get("hotkeys_unavailable")], default=str)
         if signature == self._signature:
             return
         self._signature = signature
@@ -752,6 +755,8 @@ class EquipmentPanel(_PanelFrame):
         self.offer_heading.setText(("本轮" if current else "最近一轮") + mode + "  ·  点你选的那张")
         self.offer_heading.setVisible(show)
         self.add_button.setText("识别有误？" if show else "全库补录")
+        hotkeys = self._snapshot.get("hotkeys_enabled", False)
+        unavailable = self._snapshot.get("hotkeys_unavailable", ())
         for i, button in enumerate(self.offer_buttons):
             key, name, best, grade, reason, refresh = (self._recent[i] if i < len(self._recent)
                                                       else ("", "", False, None, None, False))
@@ -767,8 +772,10 @@ class EquipmentPanel(_PanelFrame):
             label = name if key else ("识别中…" if current else "未识别，点「识别有误？」补录")
             mark = "★ 保底" if best and refresh else "★" if best else ""
             badge = "  ".join(filter(None, (mark, grade)))
+            number = str(i + 1)
+            prefix = f"[Alt+{number}]" if hotkeys and number not in unavailable else number
             button.setText("已记录：" + name if key in self.selected_ids else
-                           f"{i + 1}   {badge}   {label}" if badge else f"{i + 1}   {label}")
+                           "  ".join(filter(None, (prefix, badge, label))))
             tip = f"记录第 {i + 1} 张「{name}」，不操作游戏" if key else "此卡位尚未识别"
             button.setToolTip("\n".join(filter(None, (self._description(key), reason, tip))))
 

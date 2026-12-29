@@ -12,6 +12,7 @@ from .catalog import Catalog
 from .context import SessionStore
 from .engine import PersonalEngine
 from .history import Repository
+from .hotkeys import GlobalHotkeys
 from .match_data import merge_roster
 from .opponents import OpponentHistory
 from .providers import LcuProvider, LiveProvider, LoginChanged, ProviderError
@@ -24,6 +25,7 @@ class Controller(QObject):
     changed = Signal()
     message = Signal(str)
     score_read = Signal(object)
+    toggle_hud = Signal()
     _completed = Signal(object)
 
     def __init__(self, home: Path, offline=False):
@@ -52,6 +54,9 @@ class Controller(QObject):
         self.history_revision = 0
         self.auto_connect = True
         self.auto_opponents = True
+        self.hotkeys_enabled = True
+        self.hotkeys = GlobalHotkeys(self._handle_hotkey)
+        self._selection_hero = None
         self.overlay_anchor: tuple[float, float] | None = None
         self.opponent_history = OpponentHistory(self)
         self._poll_failures = 0
@@ -73,6 +78,7 @@ class Controller(QObject):
                 return
             self.auto_connect = bool(pref.get("auto_connect", True))
             self.auto_opponents = bool(pref.get("auto_opponents", True))
+            self.hotkeys_enabled = pref.get("hotkeys_enabled", True) is True
             self.overlay_anchor = self._validated_anchor(pref.get("overlay_anchor"))
             if pref.get("hero_id"):
                 self.engine.set_hero(pref["hero_id"], source="preference")
@@ -86,6 +92,7 @@ class Controller(QObject):
         atomic_write_text(self.home / "preferences.json", json.dumps({
             "hero_id": ctx.get("champion_id"), "band": ctx.get("band", "all"),
             "overlay_anchor": self.overlay_anchor,
+            "hotkeys_enabled": self.hotkeys_enabled,
             "auto_connect": self.auto_connect, "auto_opponents": self.auto_opponents}, ensure_ascii=False))
 
     @staticmethod
@@ -107,6 +114,48 @@ class Controller(QObject):
     def set_auto_options(self, connect, opponents):
         self.auto_connect, self.auto_opponents = bool(connect), bool(opponents)
         self._save_preferences()
+
+    def set_hotkeys_enabled(self, enabled):
+        self.hotkeys_enabled = bool(enabled)
+        self._sync_hotkeys()
+        self.changed.emit()
+        self._save_preferences()
+
+    def _sync_hotkeys(self):
+        if self._closed or not self.engine.observing or not self.hotkeys_enabled:
+            self.hotkeys.stop()
+            return
+        self.hotkeys.start()
+        if self.hotkeys.unavailable:
+            keys = "、".join("Alt+" + key for key in self.hotkeys.unavailable)
+            self.message.emit(f"快捷键 {keys} 未能注册，请检查是否被其他程序占用。")
+
+    def _handle_hotkey(self, key):
+        if self._closed or not self.engine.observing or not self.hotkeys_enabled:
+            return
+        if key == "H":
+            self.toggle_hud.emit()
+            return
+        ctx = self.session.snapshot()
+        chosen = ctx["confirmed_augments"]
+        if key == "Z":
+            if chosen:
+                self.status_text = "已撤回选择：" + self.catalog.augment_name(chosen[-1])
+                self.remove_augment(chosen[-1])
+            return
+        group = ctx["last_offer"]
+        if not group or group["choice"] or key not in ("1", "2", "3", "4"):
+            return
+        index = int(key) - 1
+        slots = group["slots"]
+        if index >= len(slots) or not slots[index] or slots[index] in chosen:
+            return
+        try:
+            # As on a HUD click, sync OCR *after* capturing the intended
+            # group. A reroll in between must reject, never redirect, a pick.
+            self.confirm_augment(slots[index], group["id"], index)
+        except ValueError as exc:
+            self.message.emit(str(exc))
 
     def connect_at_startup(self):
         if self.auto_connect and not self.offline and self.lcu is None and not self._closed:
@@ -196,7 +245,9 @@ class Controller(QObject):
         return {"version": __version__, "data": self.catalog.metadata, "connection": dict(self.connection),
                 "account": account, "opponents": self.opponent_history.rows(),
                 "score": self.scores.latest(account), "score_busy": "read-score" in self._pending,
+                "scan_busy": "scan" in self._pending,
                 "auto_connect": self.auto_connect, "auto_opponents": self.auto_opponents,
+                "hotkeys_enabled": self.hotkeys_enabled, "hotkeys_unavailable": self.hotkeys.unavailable,
                 "observing": self.engine.observing,
                 "history_revision": self.history_revision,
                 "offline": self.offline, "connecting": self._connecting is not None,
@@ -210,7 +261,8 @@ class Controller(QObject):
     def set_hero(self, hid):
         if not self.catalog.store.resolve_hero(hid):
             return
-        self.engine.set_hero(hid)
+        comparing = self.session.snapshot()["phase"] == "champ_select"
+        self.engine.set_hero(hid, source="comparison" if comparing else "manual")
         self._save_preferences()
         self.changed.emit()
 
@@ -245,6 +297,7 @@ class Controller(QObject):
 
     def reset_session(self):
         self.session.reset()
+        self._selection_hero = None
         self.engine.note_game(False)
         self.engine.clear_offer()
         self._live_game_id = None
@@ -262,8 +315,11 @@ class Controller(QObject):
         self.changed.emit()
 
     def start_observation(self):
+        if self._closed:
+            return
         try:
             self.engine.start()
+            self._sync_hotkeys()
             self.connection["ocr"] = "等待游戏窗口"
             self.status_text = "已启动本机窗口识别；候选识别后仍需确认已选强化"
         except Exception as exc:
@@ -271,6 +327,7 @@ class Controller(QObject):
         self.changed.emit()
 
     def stop_observation(self):
+        self.hotkeys.stop()
         self.engine.stop()
         self.connection["ocr"] = "已停止"
         self.status_text = "局内识别和浮窗已关闭"
@@ -278,29 +335,56 @@ class Controller(QObject):
             self.connection["live"] = "未连接"
         self.changed.emit()
 
+    def scan_frame(self, frame):
+        if frame is None or not frame.size:
+            raise ValueError("无法读取这张图片")
+        if frame.shape[0] * frame.shape[1] > 24_000_000:
+            raise ValueError("图片过大，请裁剪至海克斯候选区域后重试")
+        from lolhex.engine import augment_matcher
+        from lolhex.vision.detector import AugmentDetector
+        from .crop_ocr import cropped_slots
+        matcher = augment_matcher(self.catalog.store, self.engine.settings)
+        offer = AugmentDetector(matcher).scan_full(frame)
+        if offer and any(offer.slots[:4]):
+            return offer.slots[:4]
+        slots = cropped_slots(frame, matcher)
+        if not slots:
+            raise ValueError("没有识别到海克斯候选；可使用手动候选选择")
+        return slots
+
     def scan_image(self, path):
+        self._scan_input(path=path)
+
+    def scan_clipboard_image(self, png_bytes):
+        self._scan_input(png_bytes=png_bytes)
+
+    def _scan_input(self, *, path=None, png_bytes=None):
         before = self.session.snapshot()
-        session_id, revision = before.get("session_id"), before.get("revision")
+
         def scan():
             import cv2
             import numpy as np
-            from lolhex.engine import augment_matcher
-            from lolhex.vision.detector import AugmentDetector
-            frame = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
-            if frame is None:
-                raise ValueError("无法读取这张图片")
-            detector = AugmentDetector(augment_matcher(self.catalog.store, self.engine.settings))
-            offer = detector.scan_full(frame)
-            if not offer:
-                raise ValueError("没有识别到海克斯候选；可使用手动候选选择")
-            return offer.slots
+            data = (np.fromfile(path, dtype=np.uint8) if path is not None
+                    else np.frombuffer(png_bytes, dtype=np.uint8))
+            return self.scan_frame(cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None)
+
         def done(ids, error):
             if error:
                 self.message.emit(error)
-            elif self.session.set_offer(ids, session_id=session_id, revision=revision, source="image"):
-                self.status_text = "图片识别完成；未识别卡位保持为空"
+                return
+            # Live gold and clock ticks often arrive before OCR finishes.
+            # Reject changes to the pick itself, then atomically guard the
+            # interval between this check and the write against an OCR reroll.
+            now = self.session.snapshot()
+            fields = ("session_id", "game_id", "phase", "champion_id", "offer", "last_offer", "selection_events")
+            unchanged = (all(now[k] == before[k] for k in fields)
+                         and now["sources"].get("offer") == before["sources"].get("offer"))
+            if unchanged and (now["offer"] == ids or self.session.set_offer(
+                    ids, session_id=before["session_id"], revision=now["revision"], source="image")):
+                self.status_text = "图片识别完成，请核对候选名称和顺序"
             else:
                 self.status_text = "识别期间本局状态已变化，保留当前候选；需要时请重新识别"
+            self.message.emit(self.status_text)
         self._job("scan", scan, done)
 
     def refresh_data(self):
@@ -328,7 +412,15 @@ class Controller(QObject):
         self._poll_failures = 0
         if old is not None:
             old.close()
-            self.session.update_live({"participants": [], "player_identity": None, "source": "lcu"})
+            clear = {"participants": [], "player_identity": None, "source": "lcu"}
+            ctx = self.session.snapshot()
+            if ctx["phase"] == "champ_select":
+                clear["phase"] = "client"
+            if ctx["sources"].get("champion_id", {}).get("source") == "comparison":
+                self.session.set_hero(None, source="pending", preserve_session=True)
+                self.engine.sync_hero(None, None)
+            self.session.update_live(clear)
+            self._selection_hero = None
         if not self.engine.observing:
             self.connection["live"] = "未连接"
 
@@ -429,6 +521,7 @@ class Controller(QObject):
         ended = ctx.get("phase") == "ingame" and lcu.get("client_phase") in ("EndOfGame", "PreEndOfGame", "WaitingForStats", "Lobby", "None") and not live
         if new_game or restarted or ended:
             self.session.reset(keep_hero=False)
+            self._selection_hero = None
             self._last_live_time = None
             self.engine.clear_offer()
             self.engine.sync_hero(None, None)
@@ -452,12 +545,24 @@ class Controller(QObject):
         manual = previous == "manual" and ctx["phase"] == "ingame"
         hero = self.catalog.store.resolve_hero(lcu.get("champion_id"))
         hero_source = "lcu"
+        # Keep an explicit local comparison while the client repeats the same
+        # assignment. A real swap or entering the game restores the actual pick.
+        if merged.get("phase") == "champ_select":
+            manual = (ctx["phase"] == "champ_select" and previous == "comparison"
+                      and hero == self._selection_hero)
+            if hero:
+                self._selection_hero = hero
+        elif merged.get("phase"):
+            if merged["phase"] == "ingame" and previous == "comparison":
+                hero = hero or self._selection_hero
+            self._selection_hero = None
         if not hero and previous not in ("lcu", "live"):
             hero = self.catalog.store.resolve_hero(live.get("champion_id") or live.get("champion_name"))
             hero_source = "live"
         if hero and not manual and not ended and merged.get("phase") != "client":
             merged["champion_id"] = hero
-        elif previous == "preference" and merged.get("phase") in ("champ_select", "ingame"):
+        elif ((previous == "preference" and merged.get("phase") in ("champ_select", "ingame"))
+              or (previous == "comparison" and merged.get("phase") in ("ingame", "client"))):
             self.session.set_hero(None, source="pending", preserve_session=True)
             self.engine.sync_hero(None, None)
         if merged:
@@ -618,6 +723,7 @@ class Controller(QObject):
         if self._closed:
             return
         self._closed = True
+        self.hotkeys.stop()
         self.timer.stop()
         self.engine.stop()
         self._save_preferences()
