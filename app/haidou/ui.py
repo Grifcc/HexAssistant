@@ -5,16 +5,17 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal, QByteArray, QBuffer, QIODevice, QSize, QSignalBlocker
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal, QByteArray, QBuffer, QIODevice, QSize, QSignalBlocker
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QAbstractSpinBox, QApplication, QComboBox, QCompleter, QFileDialog,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTextEdit,
-    QSpinBox, QSplitter, QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem,
+    QProgressBar, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget, QHeaderView, QCheckBox,
 )
 
+from .app_updater import RELEASE_PAGE
 from .champ_select import compare_champ_select
 from .context import pending_transmute
 from .history_view import MatchDetails
@@ -32,6 +33,9 @@ QMainWindow#haidouMain QWidget { font-family: 'Microsoft YaHei UI', 'Segoe UI'; 
 QMainWindow#haidouMain QLabel { background: transparent; }
 QMainWindow#haidouMain QLabel[muted='true'] { color: #91a4bd; }
 QMainWindow#haidouMain QFrame#sidebar { background: #0e1829; border-right: 1px solid #24334a; }
+QMainWindow#haidouMain QFrame#dataUpdateBar { background: #142c34; border: 1px solid #24514f; border-radius: 8px; }
+QMainWindow#haidouMain QProgressBar { background: #0d192a; border: none; border-radius: 4px; }
+QMainWindow#haidouMain QProgressBar::chunk { background: #63e5ce; border-radius: 4px; }
 QMainWindow#haidouMain QFrame#card { background: #111d30; border: 1px solid #26364d; border-radius: 12px; }
 QMainWindow#haidouMain QFrame#offerCard { background: #142137; border: 1px solid #2c405a; border-radius: 12px; }
 QMainWindow#haidouMain QLabel#title { font-size: 24px; font-weight: 700; }
@@ -57,6 +61,9 @@ QMainWindow#haidouMain QPushButton[primary='true'] { background: #63e5ce; color:
 QMainWindow#haidouMain QPushButton[primary='true']:hover { background: #8cf4df; }
 QMainWindow#haidouMain QPushButton[primary='true']:disabled { color: #8195ab; background: #1b3043; border-color: #273950; }
 QMainWindow#haidouMain QPushButton:checked { background: #183b42; color: #78f0d9; border-color: #367c76; font-weight: 600; }
+QMainWindow#haidouMain QLabel#version, QMainWindow#haidouMain QPushButton#updateLink { font-size: 12px; }
+QMainWindow#haidouMain QPushButton#updateLink { color: #70d5c5; border: 0; padding: 2px; background: transparent; }
+QMainWindow#haidouMain QPushButton#updateLink:hover { color: #a9fff0; text-decoration: underline; }
 QMainWindow#haidouMain QLineEdit, QMainWindow#haidouMain QComboBox, QMainWindow#haidouMain QSpinBox { background: #0d192a; border: 1px solid #30445c; border-radius: 6px; padding: 6px 9px; min-height: 22px; selection-background-color: #286b70; }
 QMainWindow#haidouMain QLineEdit:focus, QMainWindow#haidouMain QComboBox:focus, QMainWindow#haidouMain QSpinBox:focus { border-color: #63e5ce; }
 QMainWindow#haidouMain QComboBox QAbstractItemView { background: #15243a; color: #e4edf8; selection-background-color: #24535a; border: 1px solid #36526b; min-width: 160px; }
@@ -456,6 +463,8 @@ class MainWindow(QMainWindow):
         self._sync_paste_shortcut()
         self.controller.changed.connect(self.refresh)
         self.controller.message.connect(self.show_message)
+        if hasattr(controller, "app_progress_changed"):
+            controller.app_progress_changed.connect(self._set_app_progress)
         if hasattr(self.controller, "history_cleared"):
             self.controller.history_cleared.connect(self._clear_history_views)
         self.refresh()
@@ -513,9 +522,14 @@ class MainWindow(QMainWindow):
         self.sidebar_status.setMaximumHeight(86)
         self.sidebar_status.setContentsMargins(20, 0, 20, 0)
         side.addWidget(self.sidebar_status)
-        self.version_label = _label("自用研究版", muted=True)
-        self.version_label.setContentsMargins(20, 10, 20, 0)
-        side.addWidget(self.version_label)
+        version_row = QHBoxLayout()
+        version_row.setContentsMargins(18, 6, 16, 0)
+        self.version_label = _label(muted=True, name="version")
+        self.update_link = _button("检查更新", self._open_app_update)
+        self.update_link.setObjectName("updateLink")
+        version_row.addWidget(self.version_label, 1)
+        version_row.addWidget(self.update_link)
+        side.addLayout(version_row)
         body.addWidget(sidebar)
         content = QWidget()
         content_layout = QVBoxLayout(content)
@@ -531,6 +545,18 @@ class MainWindow(QMainWindow):
         self.data_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         header.addWidget(self.data_label)
         content_layout.addLayout(header)
+        self.data_update_bar = QFrame()
+        self.data_update_bar.setObjectName("dataUpdateBar")
+        bar = QHBoxLayout(self.data_update_bar)
+        bar.setContentsMargins(14, 6, 8, 6)
+        self.data_update_notice = _label(wrap=True)
+        self.data_update_now = _button("立即更新数据", lambda: self._invoke("apply_data_update"), primary=True)
+        self.data_update_later = _button("稍后", lambda: self._invoke("dismiss_data_update"))
+        bar.addWidget(self.data_update_notice, 1)
+        bar.addWidget(self.data_update_now)
+        bar.addWidget(self.data_update_later)
+        self.data_update_bar.hide()
+        content_layout.addWidget(self.data_update_bar)
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_match_page())
         self.pages.addWidget(self._build_history_page())
@@ -1012,7 +1038,8 @@ class MainWindow(QMainWindow):
                 self._ranking_filters.extend((caption, control))
             control.setAccessibleName(title)
             filters.addWidget(control, 1, col)
-        filters.addWidget(_button("刷新公开数据", lambda: self._invoke("refresh_data")), 1, 4)
+        self.stats_check_data = _button("检查数据库更新", lambda: self._invoke("check_data_update"))
+        filters.addWidget(self.stats_check_data, 1, 4)
         filters.setColumnStretch(2, 3)
         filters.setColumnStretch(3, 2)
         layout.addLayout(filters)
@@ -1084,19 +1111,130 @@ class MainWindow(QMainWindow):
         self.observation_detail = _label("屏幕识别尚未启动。", muted=True)
         ol.addWidget(self.observation_detail)
         layout.addWidget(observation)
-        data, dl = _card("统计与资料", "保留每份数据的版本和日期。对局中使用同一份快照，更新不会混入当前推荐。")
+        data, dl = _card("统计与资料", "启动时仅检查版本清单，确认后才下载。选人和对局期间保持当前快照。")
         self.data_detail = _label("正在读取本地数据…", muted=True, wrap=True)
         dl.addWidget(self.data_detail)
         dr = QHBoxLayout()
-        dr.addWidget(_button("检查公开统计更新", lambda: self._invoke("refresh_data")))
+        dr.addWidget(_label("启动检查频率"))
+        self.data_check_mode = QComboBox()
+        for text, mode in (("每天首次启动", "daily"), ("每次启动", "startup"), ("仅手动检查", "manual")):
+            self.data_check_mode.addItem(text, mode)
+        self.data_check_mode.setAccessibleName("启动检查频率")
+        self.data_check_mode.currentIndexChanged.connect(
+            lambda: self._invoke("set_data_check_mode", self.data_check_mode.currentData()))
+        dr.addWidget(self.data_check_mode)
+        self.check_data_button = _button("检查最新数据", lambda: self._invoke("check_data_update"))
+        self.apply_data_button = _button("下载并应用新数据库", lambda: self._invoke("apply_data_update"), primary=True)
+        dr.addWidget(self.check_data_button)
+        dr.addWidget(self.apply_data_button)
         dr.addStretch()
         dl.addLayout(dr)
+        self.data_check_status = _label(wrap=True)
+        dl.addWidget(self.data_check_status)
         layout.addWidget(data)
+        self.app_update_card, al = _card("软件版本与更新")
+        self.app_version = _label(muted=True)
+        self.app_update_status = _label(wrap=True)
+        self.app_progress = QProgressBar()
+        self.app_progress.setRange(0, 100)
+        self.app_progress.setTextVisible(False)
+        self.app_progress.setFixedHeight(8)
+        self.app_progress_text = _label(muted=True)
+        for control in (self.app_version, self.app_update_status, self.app_progress, self.app_progress_text):
+            al.addWidget(control)
+        actions = QHBoxLayout()
+        self.check_app_button = _button("检查软件更新", lambda: self._invoke("check_app_update"))
+        self.download_app_button = _button("下载更新", lambda: self._invoke("download_app_update"), primary=True)
+        self.cancel_app_button = _button("取消下载", lambda: self._invoke("cancel_app_download"))
+        self.restart_button = _button("立即重启并应用更新", lambda: self._invoke("restart_to_update"), primary=True)
+        self.release_button = _button("打开 GitHub 发布页", lambda: QDesktopServices.openUrl(QUrl(RELEASE_PAGE)))
+        for button in (self.check_app_button, self.download_app_button, self.cancel_app_button,
+                       self.restart_button, self.release_button):
+            actions.addWidget(button)
+        actions.addStretch()
+        al.addLayout(actions)
+        layout.addWidget(self.app_update_card)
         about, al = _card("个人研究版")
         al.addWidget(_label("基于 AramHex 的公开代码与聚合统计扩展。玩家战绩仅实时展示，不落盘缓存。\n本工具与腾讯、Riot Games 无官方关联。统计推荐不能替代当前阵容与实际对局判断。", muted=True, wrap=True))
         layout.addWidget(about)
         layout.addStretch()
         return page
+
+    def _open_app_update(self):
+        self.navigation.setCurrentRow(3)
+        state = self._last_snapshot.get("app_update", {})
+        if not (state.get("release") or {}).get("sha256") and not self._last_snapshot.get("offline"):
+            self._invoke("check_app_update")
+        self.pages.currentWidget().ensureWidgetVisible(self.app_update_card)
+
+    def _refresh_updates(self, snap):
+        offline = bool(snap.get("offline"))
+        data = snap.get("data_update", {})
+        with QSignalBlocker(self.data_check_mode):
+            self.data_check_mode.setCurrentIndex(self.data_check_mode.findData(data.get("mode", "daily")))
+        pending = data.get("pending_data_update")
+        applying = data.get("applying", False)
+        busy = offline or data.get("checking", False) or applying
+        self.stats_check_data.setEnabled(not busy)
+        self.check_data_button.setEnabled(not busy)
+        self.data_update_bar.setVisible(bool(pending and not data.get("dismissed")))
+        self.apply_data_button.setVisible(bool(pending))
+        day = data.get("last_data_check_day")
+        lines = ["上次检查 " + day if day else "尚未检查数据更新"]
+        if pending:
+            size = pending["total_bytes"] / 2**20
+            notice = (f"发现新版海斗数据库：Patch {pending['patch']} · 第 {pending['seq']} 期"
+                      f"（截至 {pending['date'][:10]}，约 {size:.1f} MiB）")
+            if data.get("held"):
+                notice += "  请赛后更新。"
+            lines.append(notice)
+            self.data_update_notice.setText(notice)
+        self.data_update_now.setText("正在更新…" if applying else "立即更新数据")
+        for button in (self.data_update_now, self.apply_data_button):
+            button.setEnabled(bool(pending and not busy and not data.get("held")))
+            button.setToolTip("选人和对局期间暂停更新" if data.get("held") else "")
+        if offline:
+            lines.append("离线模式不检查更新。")
+        elif data.get("status"):
+            lines.append(data["status"])
+        self.data_check_status.setText("\n".join(lines))
+
+        app = snap.get("app_update", {})
+        release = app.get("release") or {}
+        downloading, ready = app.get("downloading", False), app.get("ready", False)
+        checking = app.get("checking", False)
+        mode = "独立单文件版" if app.get("frozen") else "源码运行模式"
+        self.app_version.setText(f"当前版本 v{snap.get('version')}  ·  {mode}")
+        self.update_link.setText("可更新" if release.get("sha256") else "检查更新")
+        self.update_link.setToolTip(f"查看 v{release['version']}" if release else "前往连接与设置，检查软件更新")
+        details = []
+        if release:
+            details.append(f"新版 v{release['version']}  ·  {release['size'] / 2**20:.1f} MiB")
+            if release.get("notes"):
+                details.append(release["notes"])
+        details.append("离线模式不检查更新。" if offline else app.get("status", ""))
+        block = app.get("restart_block", "")
+        if block and (ready or not app.get("frozen")):
+            details.append(block)
+        self.app_update_status.setText("\n".join(details))
+        self.check_app_button.setEnabled(not (offline or checking or downloading))
+        self.check_app_button.setText("正在检查…" if checking else "检查软件更新")
+        self.download_app_button.setVisible(bool(release and not downloading and not ready))
+        self.download_app_button.setEnabled(bool(release.get("sha256") and not checking and not offline))
+        self.cancel_app_button.setVisible(downloading)
+        self.cancel_app_button.setEnabled(not app.get("cancelling"))
+        self.app_progress.setVisible(downloading)
+        self.app_progress_text.setVisible(downloading)
+        if downloading:
+            self._set_app_progress(app["downloaded"], release["size"])
+        self.restart_button.setVisible(ready)
+        self.restart_button.setEnabled(ready and not block and not checking)
+        self.restart_button.setToolTip(block)
+
+    def _set_app_progress(self, done, total):
+        percent = done * 100 // total
+        self.app_progress.setValue(percent)
+        self.app_progress_text.setText(f"已下载 {done / 2**20:.1f} / {total / 2**20:.1f} MiB · {percent}%")
 
     def _toggle_demo(self):
         self.demo.setVisible(self.demo_button.isChecked())
@@ -1484,7 +1622,8 @@ class MainWindow(QMainWindow):
         context = snap.get("context") or {}
         data = snap.get("data") or {}
         connection = snap.get("connection") or {}
-        self.version_label.setText(f"v{snap.get('version', '0.1')}  ·  个人研究版")
+        self.version_label.setText(f"v{snap.get('version', '0.1')} · 个人研究版")
+        self._refresh_updates(snap)
         date = str(data.get("date") or "—")[:16].replace("T", " ")
         self.data_label.setText(f"PATCH {data.get('patch', '—')}  ·  第 {data.get('seq', '—')} 期\n数据截至 {date}")
         self.data_detail.setText(f"来源：{data.get('source', 'AramHex 公开统计')}\n版本：{data.get('patch', '—')} · 第 {data.get('seq', '—')} 期\n截至：{data.get('date', '—')}")

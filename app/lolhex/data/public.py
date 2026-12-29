@@ -447,6 +447,8 @@ def download(base_url: str, manifest: dict, dest: Path, timeout: float = 30, pro
     if not path or ".." in path:
         raise DatasetError("数据清单没有 path")
     raw_github = urlsplit(base_url).hostname == "raw.githubusercontent.com"
+    if raw_github and urlsplit(base_url).scheme != "https":
+        raise DatasetError("GitHub 公开源需要 HTTPS")
     if raw_github and pack_only:
         raise DatasetError("GitHub 公开源只提供逐个文件下载")
     tmp = dest.with_name(dest.name + ".new")
@@ -462,6 +464,10 @@ def download(base_url: str, manifest: dict, dest: Path, timeout: float = 30, pro
     try:
         files = None
         with requests.Session() as session:
+            if raw_github:
+                # Fetch the exact raw URLs. Never follow a redirect to HTTP.
+                session.trust_env = False
+                session.max_redirects = 0
             if not raw_github:
                 try:
                     files = unpack(_fetch_file(f"{base_url}/{path}.pack.xz", timeout,

@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
+from threading import Event
 from typing import Callable
-from PySide6.QtCore import QObject, QTimer, Signal
-from . import __version__
+from PySide6.QtCore import QCoreApplication, QObject, QStandardPaths, QTimer, Signal
+from . import __version__, app_updater
 from .catalog import Catalog
 from .context import SessionStore
 from .engine import PersonalEngine
@@ -33,11 +36,14 @@ class _Job:
 
 class Controller(QObject):
     MAX_POLL_FAILURES = 3
+    DATA_CHECK_MODES = ("daily", "startup", "manual")
     changed = Signal()
     history_cleared = Signal()
     message = Signal(str)
     toggle_hud = Signal()
     _completed = Signal(object)
+    _download_progress = Signal(object)
+    app_progress_changed = Signal(object, object)
 
     def __init__(self, home: Path, offline=False):
         super().__init__()
@@ -65,6 +71,17 @@ class Controller(QObject):
         self._history_game_session = None
         self.auto_connect = True
         self.auto_opponents = True
+        self.data_check_mode = "daily"
+        self.last_data_check_day = ""
+        self.data_check_status = ""
+        self.pending_data_update = None
+        self._data_dismissed = False
+        self._app_release = self._app_staged = None
+        self._app_status = "仅在点击检查时访问 GitHub。"
+        self._download_cancel = Event()
+        self._downloaded = 0
+        self._download_progress.connect(self._on_download_progress)
+        self.release_mutex = self.reacquire_mutex = None
         self.hotkeys_enabled = True
         self.hotkeys = GlobalHotkeys(self._handle_hotkey)
         self._selection_hero = None
@@ -90,6 +107,14 @@ class Controller(QObject):
                 return
             self.auto_connect = bool(pref.get("auto_connect", True))
             self.auto_opponents = bool(pref.get("auto_opponents", True))
+            if pref.get("data_check_mode") in self.DATA_CHECK_MODES:
+                self.data_check_mode = pref["data_check_mode"]
+            try:
+                day = pref.get("last_data_check_day")
+                if day and date.fromisoformat(day).isoformat() == day:
+                    self.last_data_check_day = day
+            except (TypeError, ValueError):
+                pass
             self.hotkeys_enabled = pref.get("hotkeys_enabled", True) is True
             self.overlay_anchor = self._validated_anchor(pref.get("overlay_anchor"))
             if pref.get("hero_id"):
@@ -105,6 +130,7 @@ class Controller(QObject):
             "hero_id": ctx.get("champion_id"), "band": ctx.get("band", "all"),
             "overlay_anchor": self.overlay_anchor,
             "hotkeys_enabled": self.hotkeys_enabled,
+            "data_check_mode": self.data_check_mode, "last_data_check_day": self.last_data_check_day,
             "auto_connect": self.auto_connect, "auto_opponents": self.auto_opponents}, ensure_ascii=False))
 
     @staticmethod
@@ -271,6 +297,12 @@ class Controller(QObject):
             self.opponent_history.update_live(ctx)
         account = dict(self.account) if self._connected else {}
         return {"version": __version__, "data": self.catalog.metadata, "connection": dict(self.connection),
+                "data_update": {"mode": self.data_check_mode, "last_data_check_day": self.last_data_check_day,
+                                "status": self.data_check_status, "dismissed": self._data_dismissed,
+                                "pending_data_update": copy.copy(self.pending_data_update),
+                                "checking": "data_check" in self._pending, "applying": "data" in self._pending,
+                                "held": bool(self.pending_data_update and self.catalog.store.hold())},
+                "app_update": self._app_update_snapshot(ctx),
                 "account": account, "opponents": self.opponent_history.rows(),
                 "scan_busy": "scan" in self._pending,
                 "auto_connect": self.auto_connect, "auto_opponents": self.auto_opponents,
@@ -419,15 +451,214 @@ class Controller(QObject):
             self.message.emit(self.status_text)
         self._job("scan", scan, done)
 
-    def refresh_data(self):
+    def set_data_check_mode(self, mode):
+        if mode not in self.DATA_CHECK_MODES:
+            raise ValueError("无效的启动检查频率")
+        self.data_check_mode = mode
+        self._save_preferences()
+        self.changed.emit()
+
+    def check_data_at_startup(self):
+        if self.offline or self._closed or self.data_check_mode == "manual":
+            return
+        if self.data_check_mode == "daily" and self.last_data_check_day == date.today().isoformat():
+            return
+        self.check_data_update(manual=False)
+
+    def check_data_update(self, manual=True):
+        if self.offline or self._closed or "data_check" in self._pending or "data" in self._pending:
+            return
+        self.data_check_status = "正在检查数据库版本…"
+
+        def done(probe, error):
+            if error:
+                self.data_check_status = "检查失败：" + error
+            else:
+                self.last_data_check_day = date.today().isoformat()
+                if probe["has_update"]:
+                    self.pending_data_update = {k: probe[k] for k in ("patch", "seq", "date", "total_bytes")}
+                    self.data_check_status = "已读取版本清单，尚未下载数据。"
+                else:
+                    self.pending_data_update = None
+                    data = self.catalog.metadata
+                    title = "当前游戏统计数据已是最新" if manual else "今日已检查 · 当前数据已是最新"
+                    self.data_check_status = f"{title}（{data['patch']} · 第 {data['seq']} 期）"
+                try:
+                    self._save_preferences()
+                except OSError:
+                    self.data_check_status += " 检查日期未能保存。"
+            if manual:
+                self.message.emit(self.data_check_status)
+
+        self._job("data_check", self.catalog.check_update, done)
+
+    def dismiss_data_update(self):
+        if self.pending_data_update:
+            self._data_dismissed = True
+            self.changed.emit()
+
+    def apply_data_update(self):
+        if (self.offline or self._closed or not self.pending_data_update
+                or "data_check" in self._pending or "data" in self._pending):
+            return
+        if self.catalog.store.hold():
+            self.message.emit("选人或对局中保持当前数据库，请赛后更新。")
+            return
+        self.data_check_status = "正在下载并校验数据库…"
+
         def work():
             meta = self.catalog.refresh()
-            static_message = self.catalog.store.refresh_static()
-            return meta, static_message
+            # The verified statistics are already live. A separate static
+            # metadata failure must not advertise the same update again.
+            try:
+                static_message = self.catalog.store.refresh_static()
+            except Exception:
+                static_message = "静态资料更新失败，已保留原资料"
+            return f"游戏数据库已更新（{meta['patch']} · 第 {meta['seq']} 期）。{static_message}"
+
         def done(value, error):
-            self.status_text = error or f"统计已检查；{value[1]}"
-            self.message.emit(self.status_text)
+            if not error:
+                self.pending_data_update = None
+                self._eval_key = None
+            self.data_check_status = error or value
+            self.message.emit(self.data_check_status)
+
         self._job("data", work, done)
+
+    def _restart_block(self, ctx):
+        if not getattr(sys, "frozen", False):
+            return "源码运行模式仅支持下载，不能替换 Python 解释器。"
+        if ctx["phase"] in ("champ_select", "ingame") or self.engine.observing:
+            return "请在选人和对局结束后停止观察，再重启更新。"
+        if "data" in self._pending:
+            return "请等待数据库更新完成后再重启。"
+        return ""
+
+    def _app_update_snapshot(self, ctx):
+        return {"frozen": bool(getattr(sys, "frozen", False)), "status": self._app_status,
+                "checking": "app_check" in self._pending, "downloading": "app_download" in self._pending,
+                "cancelling": "app_download" in self._pending and self._download_cancel.is_set(),
+                "downloaded": self._downloaded,
+                "release": copy.copy(self._app_release), "ready": self._app_staged is not None,
+                "restart_block": self._restart_block(ctx)}
+
+    def check_app_update(self):
+        if self.offline or self._closed or "app_check" in self._pending or "app_download" in self._pending:
+            return
+        self._app_status = "正在检查 GitHub 最新发布版本…"
+
+        def work():
+            try:
+                return app_updater.check_release()
+            except app_updater.MissingDigest as exc:
+                return exc.release
+
+        def done(release, error):
+            if error:
+                self._app_status = "软件更新检查失败：" + error
+                return
+            if release != self._app_release:
+                self._app_staged = None
+                self._downloaded = 0
+            self._app_release = release
+            if not release:
+                self._app_status = "当前软件已是最新版本。"
+            elif not release.get("sha256"):
+                self._app_status = "发布页缺少有效的 SHA-256，已禁止下载更新。"
+            elif self._app_staged:
+                self._app_status = "下载完成，SHA-256 校验通过。"
+            else:
+                self._app_status = "已获取发布方的 SHA-256，下载完成后将校验文件。"
+
+        self._job("app_check", work, done)
+
+    def _on_download_progress(self, update):
+        cancel, done = update
+        if not self._closed and cancel is self._download_cancel and "app_download" in self._pending:
+            self._downloaded = done
+            # Avoid rebuilding rankings, recommendations and overlays on every tick.
+            self.app_progress_changed.emit(done, self._app_release["size"])
+
+    def download_app_update(self):
+        release = self._app_release
+        if (self.offline or self._closed or not release or not release.get("sha256") or self._app_staged
+                or "app_check" in self._pending or "app_download" in self._pending):
+            return
+        frozen = getattr(sys, "frozen", False)
+        if frozen:
+            target = Path(sys.executable).resolve()
+            staged = target.with_name(target.name + ".new")
+        else:
+            downloads = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+            staged = Path(downloads) / "HaidouAssistant" / release["name"]
+        cancel = self._download_cancel = Event()
+        self._app_status = "正在下载更新…"
+        self._downloaded = 0
+        last = None
+
+        def progress(done, total):
+            nonlocal last
+            now = time.monotonic()
+            if last is None or now - last >= 0.1 or done == total:
+                last = now
+                self._download_progress.emit((cancel, done))
+
+        def work():
+            if not frozen:
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                if staged.exists():
+                    raise FileExistsError("下载目录已有同名文件，请先移走后重试。")
+            app_updater.check_writable(staged.parent)
+            return app_updater.download_update(release, staged, progress, cancel)
+
+        def done(verified, error):
+            if error:
+                self._app_status = "下载失败：" + error
+            elif verified:
+                self._app_staged = staged
+                self._downloaded = release["size"]
+                self._app_status = "下载完成，SHA-256 校验通过。"
+                if not frozen:
+                    self._app_status += f"文件已保存至下载目录的 HaidouAssistant 文件夹（{staged.name}）。"
+            else:
+                self._app_status = "已取消下载，再次点击下载可续传。"
+
+        self._job("app_download", work, done)
+
+    def cancel_app_download(self):
+        if "app_download" in self._pending:
+            self._download_cancel.set()
+            self._app_status = "正在取消下载…"
+            self.changed.emit()
+
+    def restart_to_update(self):
+        if self._closed or not self._app_staged or "app_check" in self._pending:
+            return
+        reason = self._restart_block(self.session.snapshot())
+        if reason:
+            self.message.emit(reason)
+            return
+        try:
+            app_updater.apply_and_restart(self._app_staged, self.release_mutex, self._app_release["sha256"])
+        except app_updater.RestartError as exc:
+            try:
+                acquired = self.reacquire_mutex and self.reacquire_mutex()
+            except OSError:
+                acquired = False
+            if not acquired:
+                QCoreApplication.quit()
+                return
+            if not self._app_staged.is_file() or not Path(sys.executable).is_file():
+                self._app_staged = None
+            self._app_status = str(exc)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._app_status = f"应用更新失败：{exc}"
+            self._app_staged = None
+        else:
+            QCoreApplication.quit()
+            return
+        self.message.emit(self._app_status)
+        self.changed.emit()
 
     def _announce_lcu(self, message):
         self.connection["lcu"] = self.status_text = message
@@ -768,6 +999,7 @@ class Controller(QObject):
         if self._closed:
             return
         self._closed = True
+        self._download_cancel.set()
         self._pending.clear()
         self._disconnect_lcu()
         self.hotkeys.stop()

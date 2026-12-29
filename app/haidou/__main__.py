@@ -7,39 +7,93 @@ import os
 from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 import sys
+import time
 from pathlib import Path
+
+
+class _InstanceMutex:
+    """Own a single handle, including across a failed update handoff."""
+
+    def __init__(self, home):
+        self.handle = self.kernel = None
+        if home is None or sys.platform != "win32":
+            return
+        import ctypes
+        import hashlib
+        from ctypes import wintypes
+
+        profile = os.path.normcase(home.resolve()).encode("utf-8")
+        self.name = "Local\\HaidouAssistant-" + hashlib.sha256(profile).hexdigest()
+        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+        self.kernel.CreateMutexW.restype = wintypes.HANDLE
+        self.kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        self.kernel.CloseHandle.restype = wintypes.BOOL
+
+    def acquire(self):
+        if self.kernel is None or self.handle:
+            return True
+        import ctypes
+        ctypes.set_last_error(0)
+        handle = self.kernel.CreateMutexW(None, False, self.name)
+        error = ctypes.get_last_error()
+        if not handle:
+            if error == 5:  # The same profile may already be open elevated.
+                return False
+            raise ctypes.WinError(error)
+        if error == 183:  # ERROR_ALREADY_EXISTS
+            # Never keep a duplicate handle alive during the retry delay.
+            self.kernel.CloseHandle(handle)
+            return False
+        self.handle = handle
+        return True
+
+    def release(self):
+        if self.handle:
+            self.kernel.CloseHandle(self.handle)
+            self.handle = None
 
 
 @contextmanager
 def _instance_guard(home):
-    """Keep the named object alive for the whole interactive session."""
-    if home is None or sys.platform != "win32":
-        yield True
-        return
-
-    import ctypes
-    import hashlib
-    from ctypes import wintypes
-
-    profile = os.path.normcase(home.resolve()).encode("utf-8")
-    name = "Local\\HaidouAssistant-" + hashlib.sha256(profile).hexdigest()
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
-    kernel.CreateMutexW.restype = wintypes.HANDLE
-    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-    kernel.CloseHandle.restype = wintypes.BOOL
-    ctypes.set_last_error(0)
-    handle = kernel.CreateMutexW(None, False, name)
-    error = ctypes.get_last_error()
-    if not handle:
-        if error == 5:  # The same profile may already be open elevated.
-            yield False
+    wait = os.environ.pop("HAIDOU_WAIT_MUTEX", "") == "1"
+    mutex = _InstanceMutex(home)
+    deadline = time.monotonic() + 10
+    while not mutex.acquire():
+        remaining = deadline - time.monotonic()
+        if not wait or remaining <= 0:
+            yield None
             return
-        raise ctypes.WinError(error)
+        time.sleep(min(0.15, remaining))
     try:
-        yield error != 183  # ERROR_ALREADY_EXISTS
+        yield mutex
     finally:
-        kernel.CloseHandle(handle)
+        mutex.release()
+
+
+def _cleanup_old(path):
+    # The previous onefile bootloader may still be removing its _MEI directory.
+    for _ in range(32):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except OSError:
+            time.sleep(0.25)
+
+
+def _start_old_cleanup():
+    requested = os.environ.pop("HAIDOU_CLEANUP_OLD", "")
+    target = Path(sys.executable).resolve()
+    if not getattr(sys, "frozen", False) and (not requested or target.stem.lower().startswith("python")):
+        return
+    # Never take a deletion target directly from the environment.
+    backup = target.with_name(target.name + ".old")
+    if requested and Path(requested) != backup:
+        return
+    from threading import Thread
+    worker = Thread(target=_cleanup_old, args=(backup,), daemon=True, name="cleanup-old")
+    worker.start()
+    return worker
 
 
 def _already_running():
@@ -110,19 +164,29 @@ def main(argv=None):
     if args.self_test:
         Path(args.self_test).parent.mkdir(parents=True, exist_ok=True)
         import requests
+        original_request = requests.Session.request
+        args.network_used = False
+
         def block_network(*_args, **_kwargs):
+            args.network_used = True
             raise RuntimeError("离线启动检查禁止网络请求")
         requests.Session.request = block_network
-    from .paths import initialize
-    home = initialize()
-    with _instance_guard(None if args.self_test else home) as first:
-        if not first:
-            _already_running()
-            return 0
-        return _run_desktop(args, home)
+    try:
+        from .paths import initialize
+        home = initialize()
+        with _instance_guard(None if args.self_test else home) as mutex:
+            if not mutex:
+                _already_running()
+                return 0
+            if not args.self_test:
+                _start_old_cleanup()
+            return _run_desktop(args, home, mutex)
+    finally:
+        if args.self_test:
+            requests.Session.request = original_request
 
 
-def _run_desktop(args, home):
+def _run_desktop(args, home, mutex):
     handler = RotatingFileHandler(home / "haidou.log", maxBytes=2_000_000, backupCount=2, encoding="utf-8")
     logging.basicConfig(handlers=[handler], level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     from PySide6.QtCore import QTimer
@@ -144,6 +208,8 @@ def _run_desktop(args, home):
         from .controller import Controller
         from .ui import MainWindow, app_icon
         controller = Controller(home, offline=args.offline or bool(args.self_test))
+        controller.release_mutex = mutex.release
+        controller.reacquire_mutex = mutex.acquire
         app.setWindowIcon(app_icon())
         window = MainWindow(controller)
         overlay = _OverlaySession(controller)
@@ -151,8 +217,9 @@ def _run_desktop(args, home):
             window.showMinimized()
         else:
             window.show()
-        if not controller.offline:
+        if not controller.offline and not args.self_test:
             QTimer.singleShot(300, controller.connect_at_startup)
+            QTimer.singleShot(1500, controller.check_data_at_startup)
         app.aboutToQuit.connect(controller.close)
         if overlay:
             app.aboutToQuit.connect(overlay.close)
@@ -219,9 +286,10 @@ def _run_desktop(args, home):
                     if args.screenshot:
                         Path(args.screenshot).parent.mkdir(parents=True, exist_ok=True)
                         window.grab().save(str(Path(args.screenshot).resolve()))
+                    assert not args.network_used, "离线启动检查中有网络请求被拦截"
                     report = {"ok": True, "version": snapshot["version"], "data": snapshot["data"],
                               "heroes": len(snapshot["heroes"]), "augments": len(snapshot["augment_choices"]),
-                              "recommendations": len(snapshot["equipment"]), "network_used": False,
+                              "recommendations": len(snapshot["equipment"]), "network_used": args.network_used,
                               "deferred_at_startup": deferred_modules,
                               "ocr_smoke": recognized, "crop_slots": crop_slots,
                               "overlay_created": True, "icon_sizes": icon_sizes,
