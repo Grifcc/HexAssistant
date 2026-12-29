@@ -14,6 +14,7 @@ from .engine import PersonalEngine
 from .history import Repository
 from .hotkeys import GlobalHotkeys
 from .match_data import merge_roster
+from .offer_context import enemy_profile
 from .opponents import OpponentHistory
 from .providers import LcuProvider, LiveProvider, LoginChanged, ProviderError
 from .recommendation import recommend_items
@@ -65,6 +66,7 @@ class Controller(QObject):
         self._eval_key = None
         self._eval = {"slots": [], "advice": "请选择英雄与当前候选海克斯"}
         self._items = []
+        self._enemy_profile = None
         self._completed.connect(self._finish_job)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -234,7 +236,8 @@ class Controller(QObject):
                 last = ctx.get("last_offer") or {}
                 display = ctx if ctx["offer"] or not last else {**ctx, "offer": last["slots"]}
                 self._eval = self.engine.evaluate_context(display)
-                self._items = recommend_items(self.catalog, ctx)
+                self._enemy_profile = enemy_profile(self.catalog, ctx)
+                self._items = recommend_items(self.catalog, ctx, profile=self._enemy_profile)
             self._eval_key = key
         return ctx
 
@@ -253,6 +256,8 @@ class Controller(QObject):
                 "offline": self.offline, "connecting": self._connecting is not None,
                 "connected": self._connected, "history_busy": "history" in self._pending,
                 "busy": bool(self._pending), "context": ctx, "evaluation": copy.deepcopy(self._eval),
+                "enemy_profile": copy.deepcopy(self._enemy_profile),
+                "item_names": {iid: self.catalog.item_name(iid) for iid in ctx["items"][:6]},
                 "equipment": copy.deepcopy(self._items), "heroes": self.catalog.heroes(ctx.get("band", "all")),
                 "augment_choices": self.catalog.augment_choices(),
                 "selected": [{"id": aid, "name": self.catalog.augment_name(aid)} for aid in ctx.get("confirmed_augments", [])],
@@ -636,6 +641,10 @@ class Controller(QObject):
         for row in rows:
             row["champion"] = self.catalog.hero_name(row.get("champion_id"))
         return rows
+
+    def personal_archive(self, all_local=False):
+        player = self.account if self._connected and self.account.get("id") else None
+        return self.repo.personal_archive(player, all_local=all_local)
 
     def account_match(self, key):
         match = self.repo.get_match(key)

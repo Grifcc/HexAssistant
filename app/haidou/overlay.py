@@ -484,6 +484,9 @@ class EquipmentPanel(_PanelFrame):
         self.build_tab.setChecked(True)
         tabs.addWidget(self.add_button, 1)
         body.addLayout(tabs)
+        self.enemy_profile_label = _label("", "dim", flexible=True)
+        self.enemy_profile_label.hide()
+        body.addWidget(self.enemy_profile_label)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -686,10 +689,11 @@ class EquipmentPanel(_PanelFrame):
         hero = next((h.get("name") for h in snapshot.get("heroes", []) if str(h.get("id")) == hero_id), hero_id)
         items = (snapshot.get("equipment") or [])[:4]
         opponents = snapshot.get("opponents") or []
+        summary = (snapshot.get("enemy_profile") or {}).get("summary", "")
         gold = context.get("gold")
         signature = json.dumps([hero, context.get("band"), int(gold) if gold is not None else None,
                                 current, group, bool(context.get("offer")), selected,
-                                context.get("extra_augments"), items, opponents,
+                                context.get("extra_augments"), items, opponents, summary,
                                 snapshot.get("hotkeys_enabled"), snapshot.get("hotkeys_unavailable")], default=str)
         if signature == self._signature:
             return
@@ -698,6 +702,10 @@ class EquipmentPanel(_PanelFrame):
         pixmap = _icon(hero_id, hero=True)
         self.portrait.setPixmap(pixmap if not pixmap.isNull() else app_icon().pixmap(32, 32))
         self.gold.setText(f"{_number(gold)} 金" if gold is not None else "")
+        self.enemy_profile_label.compact_text = summary.replace("敌方阵容：", "敌方：", 1)
+        self.enemy_profile_label.setText(summary)
+        self.enemy_profile_label.setToolTip(summary)
+        self.enemy_profile_label.setVisible(bool(summary))
         self._update_augments(selected, bool(context.get("offer", current)), group)
         self.choose_hero.setVisible(not hero_id)
         self.equipment_heading.setText("下一件" if items else "暂无可补装备" if hero_id else "等待识别英雄")
@@ -875,7 +883,9 @@ class EquipmentPanel(_PanelFrame):
             self.setFixedWidth(max(130, width))
             page = self.opponents if self.opponent_tab.isChecked() else self.build
             page.layout().activate()
-            self.scroll.setFixedHeight(min(max(40, avail_h - 116), page.sizeHint().height()))
+            hint_height = 0 if self.enemy_profile_label.isHidden() else (
+                self.enemy_profile_label.sizeHint().height() + self.body.layout().spacing())
+            self.scroll.setFixedHeight(min(max(40, avail_h - 116 - hint_height), page.sizeHint().height()))
             self.body.layout().activate()
             self.layout().activate()
             self.resize(self.width(), self.sizeHint().height())

@@ -6,6 +6,7 @@ import json
 import math
 import sqlite3
 import threading
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -169,6 +170,13 @@ def match_key(match):
     return json.dumps([match["provider"], match["region"], match["id"]], ensure_ascii=False, separators=(",", ":"))
 
 
+def _history_perspective(match):
+    """One display row per saved match. This fallback does not establish identity."""
+    players = match["participants"]
+    focus = match.get("self_player_id") or match.get("queried_player_id")
+    return next((p for p in players if p["id"] == focus), players[0])
+
+
 def _match_row(key, m, p):
     return {"id": key, "key": key, "match_id": m["id"], "name": p["name"], "player_id": p["id"],
             "champion": p["champion_id"], "champion_id": p["champion_id"],
@@ -274,8 +282,7 @@ class Repository:
                 found = [p for p in players if q in p["name"].casefold()]
             if q and not found and q not in m["id"].casefold():
                 continue
-            focus = m.get("self_player_id") or m.get("queried_player_id")
-            p = (found or [p for p in players if p["id"] == focus] or players)[0]
+            p = found[0] if found else _history_perspective(m)
             out.append(_match_row(key, m, p))
             if len(out) >= max(1, min(int(limit), 10000)):
                 break
@@ -283,6 +290,67 @@ class Repository:
 
     def player_summary(self, player, limit=10):
         return self.roster_summaries([player], limit)[0]
+
+    def personal_archive(self, player=None, all_local=False) -> dict:
+        """Count one perspective per region and game across all providers.
+
+        A signed-in player needs a stable ID and matching region. Offline, use
+        the history list's perspective. Only an explicit all_local request also
+        includes other queues. Unsettled games never count as losses.
+        """
+        from .recommendation import MAYHEM_QUEUES
+
+        own = player is not None and not all_local
+        if own:
+            if isinstance(player, str):
+                player = {"id": player}
+            sid = stable_id(player)
+            region = text(player.get("region"), "local").casefold()
+        matches = {}
+        excluded = set()
+        for _, match in self._all():
+            key = (match["region"].casefold(), match["id"])
+            if not all_local and match["queue"] not in ("", "0") and match["queue"] not in MAYHEM_QUEUES:
+                # A second provider may omit the queue on the same game.
+                excluded.add(key)
+                continue
+            if own:
+                if not sid or region != key[0]:
+                    continue
+                member = next((p for p in match["participants"] if stable_id(p) == sid), None)
+                if not member:
+                    continue
+            else:
+                member = _history_perspective(match)
+            # A duplicate imported roster can be less complete than the client
+            # record. Prefer a known perspective, then settled, detailed stats.
+            perspective = 2 if own or match.get("self_player_id") else int(bool(match.get("queried_player_id")))
+            quality = (perspective, member["win"] is not None, len(member["augments"]))
+            if key not in matches or quality > matches[key][0]:
+                matches[key] = quality, member
+
+        members = [member for key, (_, member) in matches.items() if key not in excluded]
+        heroes, augments = defaultdict(list), defaultdict(list)
+        for member in members:
+            if member["champion_id"] not in ("", "0"):
+                heroes[member["champion_id"]].append(member)
+            for aid in set(member["augments"]):
+                augments[aid].append(member)
+
+        def grouped(groups, field):
+            rows = []
+            for key, players in groups.items():
+                stats = _summary(players)
+                row = {field: key, "games": stats["games"], "wins": stats["wins"], "win_rate": stats["win_rate"]}
+                if field == "champion_id":
+                    row.update(losses=stats["losses"], kda=stats["kda"])
+                rows.append(row)
+            return sorted(rows, key=lambda r: (-r["games"], r["win_rate"] is None, -(r["win_rate"] or 0), r[field]))
+
+        totals = _summary(members)
+        return {"total_games": totals["games"], "wins": totals["wins"], "losses": totals["losses"],
+                "win_rate": totals["win_rate"], "avg_kda": totals["kda"],
+                "hero_stats": grouped(heroes, "champion_id"), "augment_stats": grouped(augments, "augment_id")}
 
     def roster_summaries(self, players, limit=10):
         """One pass through history. Never merge partial names or different regions."""

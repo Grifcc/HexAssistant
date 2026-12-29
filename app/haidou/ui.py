@@ -413,8 +413,8 @@ class OfferCard(QFrame):
 class MainWindow(QMainWindow):
     PAGE_INFO = [
         ("对局推荐", "把当前英雄、候选和已选强化放在一起看。"),
-        ("战绩与对手", "选择战绩可查这局的对手。进入游戏后也可以查看本局名单。"),
-        ("版本数据", "按英雄、海克斯和装备查阅已采集样本。"),
+        ("战绩与对手", "查看对手和历史战绩，或在个人档案中复盘本地样本。"),
+        ("版本数据", "查阅英雄、海克斯和装备排行，探索强化联动。"),
         ("隐藏分查询", "查看第三方预估海斗分，按账号和区服保存查分记录。"),
         ("连接与设置", "管理本机连接、屏幕识别和公开统计数据。"),
     ]
@@ -579,7 +579,13 @@ class MainWindow(QMainWindow):
         row.addWidget(_button("新的一局", self._reset_session))
         top_layout.addLayout(row)
         self.session_label = _label("手动模式 · 可先选择英雄和候选海克斯", muted=True)
-        top_layout.addWidget(self.session_label)
+        session = QHBoxLayout()
+        session.addWidget(self.session_label)
+        self.enemy_profile_label = _label(name="connected", wrap=True)
+        self.enemy_profile_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.enemy_profile_label.setToolTip("根据已公开的敌方英雄与装备估计，仅供出装参考。")
+        session.addWidget(self.enemy_profile_label, 1)
+        top_layout.addLayout(session)
         self.rule_notice = _label(name="ruleNotice", wrap=True)
         self.rule_notice.hide()
         top_layout.addWidget(self.rule_notice)
@@ -678,8 +684,15 @@ class MainWindow(QMainWindow):
         equip, equip_layout = _match_card()
         heading = QHBoxLayout()
         heading.addWidget(_label("装备建议", name="sectionTitle"))
-        heading.addStretch()
         heading.addWidget(_label("胜率来自统计样本，机制联动仅用于排序", muted=True))
+        heading.addStretch()
+        self.hide_player_name = QCheckBox("隐藏玩家 ID")
+        self.hide_player_name.setChecked(True)
+        self.hide_player_name.setToolTip("取消勾选会在图片中显示当前账号的游戏名和标签。")
+        heading.addWidget(self.hide_player_name)
+        self.share_button = _button("复制套路分享卡", self._share_card)
+        self.share_button.setToolTip("复制当前英雄、已确认强化和出装。按住 Shift 点击可另存为 PNG。")
+        heading.addWidget(self.share_button)
         equip_layout.addLayout(heading)
         inventory = QHBoxLayout()
         inventory.setSpacing(6)
@@ -859,7 +872,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         tabs = QHBoxLayout()
         self.history_tabs = []
-        for i, name in enumerate(("历史战绩", "本局对手", "这场的对手")):
+        for i, name in enumerate(("历史战绩", "本局对手", "这场的对手", "个人档案")):
             button = _button(name, lambda checked=False, n=i: self._switch_history(n))
             button.setCheckable(True)
             button.setChecked(i == 0)
@@ -960,6 +973,10 @@ class MainWindow(QMainWindow):
             self.rival_matches.setColumnWidth(col, width)
         self.rival_matches.setSortingEnabled(False)
         column.addWidget(self.rival_matches, 6)
+        from .archive_view import PersonalArchive
+        self.archive = PersonalArchive()
+        self.archive.all_local.clicked.connect(self._refresh_history)
+        self.history_stack.addWidget(self.archive)
         return page
 
     def _build_stats_page(self):
@@ -970,7 +987,8 @@ class MainWindow(QMainWindow):
         filters.setVerticalSpacing(4)
         filters.setHorizontalSpacing(12)
         self.stats_kind = QComboBox()
-        for name, value in [("英雄排行", "heroes"), ("海克斯排行", "augments"), ("装备排行", "items")]:
+        for name, value in [("英雄排行", "heroes"), ("海克斯排行", "augments"),
+                            ("装备排行", "items"), ("联动图鉴", "atlas")]:
             self.stats_kind.addItem(name, value)
         self.stats_kind.setMinimumWidth(130)
         self.stats_band = QComboBox()
@@ -983,11 +1001,15 @@ class MainWindow(QMainWindow):
         self.stats_query = QLineEdit()
         self.stats_query.setPlaceholderText("搜索名称或 ID")
         self.stats_query.setClearButtonEnabled(True)
+        self._ranking_filters = []
         for col, (title, control) in enumerate([
-            ("排行类型", self.stats_kind), ("分段筛选", self.stats_band),
+            ("浏览类型", self.stats_kind), ("分段筛选", self.stats_band),
             ("英雄范围", self.stats_hero), ("榜内搜索", self.stats_query),
         ]):
-            filters.addWidget(_label(title, muted=True), 0, col)
+            caption = _label(title, muted=True)
+            filters.addWidget(caption, 0, col)
+            if control in (self.stats_hero, self.stats_query):
+                self._ranking_filters.extend((caption, control))
             control.setAccessibleName(title)
             filters.addWidget(control, 1, col)
         filters.addWidget(_button("刷新公开数据", lambda: self._invoke("refresh_data")), 1, 4)
@@ -1003,9 +1025,15 @@ class MainWindow(QMainWindow):
         for col, width in enumerate([210, 85, 100, 130, 96]):
             self.stats_table.setColumnWidth(col, width)
         self.stats_table.setColumnHidden(4, True)
+        self.stats_table.cellDoubleClicked.connect(self._open_atlas_row)
         layout.addWidget(self.stats_table, 1)
         self.stats_empty = _label("暂无匹配结果。", muted=True)
         layout.addWidget(self.stats_empty)
+        from .atlas_view import AtlasView
+        self.atlas = AtlasView(getattr(self.controller, "catalog", None))
+        self.atlas.hero_requested.connect(self._open_hero_stats)
+        layout.addWidget(self.atlas, 1)
+        self.atlas.hide()
         self._stats_timer = QTimer(self)
         self._stats_timer.setSingleShot(True)
         self._stats_timer.setInterval(180)
@@ -1245,6 +1273,32 @@ class MainWindow(QMainWindow):
             self._resume_offer_sync()
             self._invoke("scan_clipboard_image", data)
 
+    def _share_card(self):
+        from .share_card import render_share_card
+
+        snap = self._last_snapshot
+        context = snap.get("context") or {}
+        if not context.get("champion_id"):
+            self.show_message("请先选择英雄再生成分享卡。")
+            return
+        hide = self.hide_player_name.isChecked() or not (snap.get("account") or {}).get("name")
+        save = bool(QApplication.keyboardModifiers() & Qt.ShiftModifier)
+        image = render_share_card(snap, hide_player_name=hide)
+        privacy = "（已脱敏玩家 ID）" if hide else "（包含玩家 ID）"
+        if save:
+            path, _ = QFileDialog.getSaveFileName(self, "保存套路分享卡", "海斗助手-套路分享卡.png", "PNG 图片 (*.png)")
+            if not path:
+                return
+            if not path.lower().endswith(".png"):
+                path += ".png"
+            if not image.save(path, "PNG"):
+                self.show_message("分享卡保存失败，请检查保存位置是否可写。")
+                return
+            self.show_message("已保存本局套路分享卡" + privacy)
+        else:
+            QApplication.clipboard().setImage(image)
+            self.show_message("已复制本局套路分享卡到剪贴板" + privacy)
+
     def _save_score(self):
         value = self.score_edit.text().strip()
         if not value.isdecimal() or not int(value):
@@ -1259,6 +1313,7 @@ class MainWindow(QMainWindow):
         owner = (account.get("id"), account.get("region"))
         if owner != self._score_owner:
             self.score_edit.clear()
+            self.hide_player_name.setChecked(True)
             if self.history_mode == 2:
                 self._switch_history(0)
             self._score_owner = owner
@@ -1521,6 +1576,7 @@ class MainWindow(QMainWindow):
             return
         if (self._last_snapshot.get("context") or {}).get("session_id") != (snap.get("context") or {}).get("session_id"):
             self._resume_offer_sync()
+            self.hide_player_name.setChecked(True)
             self._gold_timer.stop()
             self._sync_gold(snap.get("context") or {})
         self._last_snapshot = snap
@@ -1566,6 +1622,7 @@ class MainWindow(QMainWindow):
         hero_options = [(str(h["id"]), f"{h.get('name', h['id'])} · {h.get('title', '')}".rstrip(" ·")) for h in heroes]
         signature = tuple(hero_options)
         hid = str(context.get("champion_id") or "")
+        self.share_button.setEnabled(bool(hid))
         if signature != self._hero_signature:
             self._replace_options(self.hero_combo, hero_options, "搜索并选择英雄", hid)
             self._replace_options(self.bench_picker, hero_options, "搜索对比英雄")
@@ -1637,6 +1694,9 @@ class MainWindow(QMainWindow):
         phase = {"ingame": "对局中", "client": "客户端", "idle": "手动模式", "manual": "手动模式",
                  "champ_select": "选英雄", "ChampSelect": "选英雄"}.get(context.get("phase"), context.get("phase") or "手动模式")
         self.session_label.setText(f"{phase}  ·  等级 {context.get('level') or '—'}  ·  游戏时间 {self._game_time(context.get('game_time'))}  ·  已确认 {len(selected)} 个强化")
+        summary = (snap.get("enemy_profile") or {}).get("summary", "")
+        self.enemy_profile_label.setText(summary)
+        self.enemy_profile_label.setVisible(bool(summary))
         self._refresh_inventory(context, catalog)
         self._refresh_equipment(snap.get("equipment") or [])
 
@@ -1778,7 +1838,8 @@ class MainWindow(QMainWindow):
         self.history_mode = index
         for n, tab in enumerate(self.history_tabs):
             tab.setChecked(n == index)
-        self.history_stack.setCurrentIndex(int(index != 0))
+        # Live and historical opponents share the same page.
+        self.history_stack.setCurrentIndex((0, 1, 1, 2)[index])
         self._refresh_history()
 
     def _sync_rivals(self):
@@ -1841,6 +1902,9 @@ class MainWindow(QMainWindow):
         self._refresh_history()
 
     def _refresh_history(self, *_):
+        if self.history_mode == 3:
+            self.archive.refresh(self._last_snapshot, lambda all_local: self._invoke("personal_archive", all_local))
+            return
         if self.history_mode:
             self._refresh_rivals()
             return
@@ -1929,8 +1993,26 @@ class MainWindow(QMainWindow):
             self._replace_options(self.stats_hero, hero_options, "全英雄总榜")
             self._stats_hero_signature = hero_options
 
+    def _open_atlas_row(self, row, column):
+        if self.stats_kind.currentData() != "augments":
+            return
+        aid = self.stats_table.item(row, column).data(Qt.UserRole)
+        self.stats_kind.setCurrentIndex(self.stats_kind.findData("atlas"))
+        self.atlas.focus_augment(aid)
+
+    def _open_hero_stats(self, hid):
+        # Browsing the atlas must never change the active match.
+        with QSignalBlocker(self.stats_query):
+            self.stats_query.setText(hid)
+        self.stats_kind.setCurrentIndex(self.stats_kind.findData("heroes"))
+
     def _stats_kind_changed(self):
         kind = self.stats_kind.currentData()
+        atlas = kind == "atlas"
+        for widget in (*self._ranking_filters, self.stats_table, self.stats_note):
+            widget.setVisible(not atlas)
+        self.stats_empty.hide()
+        self.atlas.setVisible(atlas)
         with QSignalBlocker(self.stats_band), QSignalBlocker(self.stats_hero):
             if kind == "items":
                 self._stats_saved_band = self.stats_band.currentIndex()
@@ -1940,7 +2022,7 @@ class MainWindow(QMainWindow):
                 self.stats_band.setItemText(0, self.band_combo.itemText(0))
                 self.stats_band.setCurrentIndex(self._stats_saved_band)
             self.stats_band.setEnabled(kind != "items")
-            self.stats_hero.setEnabled(kind != "heroes")
+            self.stats_hero.setEnabled(kind in ("items", "augments"))
             if kind == "heroes":
                 self.stats_hero.setCurrentIndex(0)
         self.stats_table.setColumnHidden(4, kind != "augments")
@@ -1973,6 +2055,9 @@ class MainWindow(QMainWindow):
         if self._refreshing:
             return
         kind = self.stats_kind.currentData()
+        if kind == "atlas":
+            self.atlas.refresh(self.stats_band.currentData())
+            return
         if kind == "items" and not self.stats_hero.currentData() and self.stats_hero.count() > 1:
             hero_id = (self._last_snapshot.get("context") or {}).get("champion_id")
             with QSignalBlocker(self.stats_hero):
@@ -1992,8 +2077,9 @@ class MainWindow(QMainWindow):
         self.stats_empty.setText("暂无可用英雄，无法查看装备排行。" if kind == "items" and not hero_id else "暂无匹配结果。")
         self.stats_empty.setVisible(not rows)
         scope = self.stats_hero.itemText(self.stats_hero.currentIndex()).split(" · ")[0]
+        tip = "双击海克斯查看联动图鉴。" if kind == "augments" else "可点击表头排序。"
         self.stats_note.setText(f"{scope}  ·  {self.stats_band.currentText()}  ·  {len(rows)} 条结果"
-                                "     仅统计已采集样本，可点击表头排序。")
+                                f"     仅统计已采集样本，{tip}")
 
     def _refresh_skills(self, *_):
         rows = self._invoke("skill_rows", self.skill_query.text().strip()) or []

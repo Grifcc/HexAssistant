@@ -65,14 +65,14 @@ def is_finished_item(iid, meta):
     return meta.get("category") == "complete_equipment" or iid in STACKED_TEAR or iid in FUSED_REWARDS
 
 
-def _inventory(catalog, items):
+def _inventory(catalog, items, *, finished_only=True):
     ids, tags = set(), Counter()
     for item in items or ():
         iid = str(item)
         if iid in ids:
             continue
         meta = catalog.static_item(iid)
-        if is_finished_item(iid, meta):
+        if not finished_only or is_finished_item(iid, meta):
             ids.add(iid)
             types = meta.get("tags") or meta.get("types")
             if not types and iid in STACKED_TEAR:
@@ -100,23 +100,47 @@ def _team(row):
     return {"100": "100", "ORDER": "100", "200": "200", "CHAOS": "200"}.get(team)
 
 
-def _composition(catalog, context):
+def _damage_hint(roles, tags):
+    """Prefer a visible build over class labels. Do not count hybrids twice."""
+    if tags["SpellDamage"] != tags["Damage"]:
+        return "magic" if tags["SpellDamage"] > tags["Damage"] else "physical"
+    if tags["SpellDamage"] or roles[0] in {"tank", "support"}:
+        return "unclear"
+    if roles[0] == "marksman":
+        return "physical"
+    if "mage" in roles:
+        return "magic"
+    # Assassins can scale with either stat. Wait for gear on ambiguous picks.
+    if "fighter" in roles:
+        return "physical"
+    return "unclear"
+
+
+def _composition(catalog, context, *, profile=False):
     rows = [p for p in context.get("participants") or () if isinstance(p, dict) and not hidden(p)]
     player = context.get("player_identity")
     identity = stable_id(player) if isinstance(player, dict) else ""
     mine = [p for p in rows if p.get("side") == "self" or p.get("is_self")
             or (identity and stable_id(p) == identity)]
     counts = Counter()
-    if len(mine) != 1 or not (team := _team(mine[0])):
+    if len(mine) > 1:
         return counts
-    if identity and stable_id(mine[0]) not in ("", identity):
+    own = mine[0] if mine else {}
+    team = _team(own)
+    if (not team and not profile) or (identity and stable_id(own) not in ("", identity)):
         return counts
     seen_ids, seen_heroes = set(), set()
     for p in rows:
-        if p is mine[0] or not (other := _team(p)):
+        if p is own:
             continue
-        side = "ally" if other == team else "enemy"
-        if p.get("side") and p["side"] != side:
+        if team and (other := _team(p)):
+            side = "ally" if other == team else "enemy"
+            if p.get("side") and p["side"] != side:
+                continue
+        elif profile and p.get("side") == "enemy":
+            # An explicitly labelled public roster can omit the local row.
+            side = "enemy"
+        else:
             continue
         hero = str(p.get("champion_id") or "")
         if not hero and p.get("champion_name"):
@@ -135,13 +159,53 @@ def _composition(catalog, context):
             counts["ally_tank"] += "tank" in roles
             counts["ally_carry"] += "marksman" in roles or "mage" in roles
             continue
-        _, tags = _inventory(catalog, p.get("items"))
+        if counts["known"] >= 5:
+            continue
+        counts["known"] += 1
+        # The profile may use visible components and boots. Existing augment
+        # tie-breakers still require completed-item evidence.
+        _, tags = _inventory(catalog, p.get("items"), finished_only=not profile)
         counts["tank"] += "tank" in roles
         counts["resists"] += "Armor" in tags or "SpellBlock" in tags
         counts["health"] += tags["Health"] >= 2 or ("tank" in roles and "Health" in tags)
         counts["ad"] += "marksman" in roles and "Damage" in tags
         counts["ap"] += "mage" in roles and "SpellDamage" in tags
+        if profile:
+            counts[_damage_hint(roles, tags)] += 1
+            counts["armor"] += "Armor" in tags
+            counts["mr"] += "SpellBlock" in tags
+            counts["sustain"] += "LifeSteal" in tags or "HealthRegen" in tags
     return counts
+
+
+def enemy_profile(catalog, context) -> dict | None:
+    """Estimate tendencies among visible opponents, never actual damage shares."""
+    n = _composition(catalog, context, profile=True)
+    known = n["known"]
+    if known < 2:
+        return None
+    traits, details = [], []
+    if n["magic"] > known / 2:
+        traits.append("heavy_ap")
+        details.append(f"偏法术（{n['magic']}/{known}）")
+    elif n["physical"] > known / 2:
+        traits.append("heavy_ad")
+        details.append(f"偏物理（{n['physical']}/{known}）")
+    else:
+        details.append(f"已知 {known} 人")
+    if n["tank"] >= 2:
+        traits.append("multi_tank")
+        details.append(f"{n['tank']} 前排")
+    if n["health"] >= 2:
+        traits.append("heavy_health")
+        details.append("多人堆血")
+    if n["resists"] >= 2:
+        traits.append("heavy_resist")
+        label = "护甲" if n["armor"] > n["mr"] else "魔抗" if n["mr"] > n["armor"] else "抗性"
+        details.append(f"多人出{label}装")
+    if n["sustain"] >= 2 and len(details) < 4:
+        details.append("多人出续航装")
+    return {"summary": "敌方阵容：" + " · ".join(details), "traits": traits, "known_enemies": known}
 
 
 def _matchup(catalog, context, aid):

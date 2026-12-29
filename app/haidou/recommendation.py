@@ -15,7 +15,7 @@ import math
 from pathlib import Path
 
 from lolhex import recommend as upstream
-from .offer_context import STACKED_TEAR, is_finished_item, offer_adjustments
+from .offer_context import STACKED_TEAR, enemy_profile, is_finished_item, offer_adjustments
 from .offer_rating import rank_offer, rate, synergy_adjustments, synergy_counts, synergy_index
 
 
@@ -26,6 +26,7 @@ RULE_NOTE = "机制规则参考，不代表组合胜率提升"
 PASSIVE_GOLD_PER_SECOND = 8.5
 FIRST_GOLD_TICK = 60
 MAYHEM_QUEUES = {"2400", "2401", "2410", "3240", "3270"}
+_AUTO_PROFILE = object()
 
 
 def passive_wait_seconds(shortfall, game_time=None):
@@ -401,7 +402,22 @@ def _equipment_summary(row):
     return row["short_reason"]
 
 
-def recommend_items(catalog, context):
+def _enemy_item_reason(iid, tags, traits):
+    if iid in {"3036", "3033", "3135", "3137"}:
+        if "heavy_resist" in traits:
+            return "针对敌方多人出抗性装，补百分比穿透"
+        if "multi_tank" in traits:
+            return "针对敌方多前排，补百分比穿透"
+    if iid in {"6653", "3153"} and "heavy_health" in traits:
+        return "针对敌方多前排堆血" if "multi_tank" in traits else "针对敌方多人堆血"
+    if "heavy_ap" in traits and (iid == "3111" or "SpellBlock" in tags):
+        return "针对敌方多 AP 阵容"
+    if "heavy_ad" in traits and (iid == "3047" or "Armor" in tags):
+        return "针对敌方多 AD 阵容"
+    return ""
+
+
+def recommend_items(catalog, context, *, profile=_AUTO_PROFILE):
     """At most six alternatives, with core-route, single-item and rule evidence.
 
     Generic item win rates never become augment/item combination rates.  Only
@@ -419,6 +435,9 @@ def recommend_items(catalog, context):
         shop = _Shop(catalog, context, selected, enabled)
         if shop.full:
             return []
+        if profile is _AUTO_PROFILE:
+            profile = enemy_profile(catalog, context)
+        traits = set(profile["traits"]) if enabled and profile else set()
         owned_ids, owned_names = shop.ids, shop.names
         attributes = {}
         if enabled:
@@ -515,19 +534,37 @@ def recommend_items(catalog, context):
                     row["short_reason"] = "已有合成散件"
 
         if not shop.has_boots and (len(shop.complete) < 5 or shop.boots_only):
-            options = [r for r in equipment if r.get("common_boots")]
+            # A defensive pair can be below this hero's 5% popularity floor.
+            # Still require the usual absolute sample floor and a real record.
+            target_boot = "3111" if "heavy_ap" in traits else "3047" if "heavy_ad" in traits else None
+            options = [r for r in equipment if r.get("common_boots") or (
+                r["id"] == target_boot and (r.get("games") or 0) >= 1000 and not r.get("low_sample"))]
             # A common attack-speed boot can fit a marksman's attack-speed
             # route better than their most popular spell-casting alternative.
-            boots = max(options, key=lambda r: (("AttackSpeed" in route_tags and "AttackSpeed" in r["tags"]),
+            boots = max(options, key=lambda r: (r["id"] == target_boot,
+                                                "AttackSpeed" in route_tags and "AttackSpeed" in r["tags"],
                                                 r["games"]), default=None)
             if boots:
                 has_base = "1001" in shop.ids
+                targeted = boots["id"] == target_boot
                 boot = add(boots["id"], 33 if has_base else 31,
-                           "根据本英雄鞋类持有次数选择一双，视对手控制和伤害类型调整",
+                           "根据敌方伤害倾向选择防御鞋" if targeted else "根据本英雄鞋类持有次数选择一双，视对手控制和伤害类型调整",
                            "鞋类持有统计（全体分段）", "升级鞋子" if has_base else "常用鞋子",
                            summary="根据敌方控制与伤害调整鞋类")
                 if boot:
                     boot["stat_scope"] = "本英雄全部鞋类持有记录，含装备干扰海克斯"
+
+        # Apply at most one nudge before upgrades, quests and Destiny set their
+        # own priorities. Never adjust statistics or resurrect excluded items.
+        if traits:
+            for iid, row in candidates.items():
+                tags = by_id.get(iid, {}).get("tags") or shop.meta.get(iid, {}).get("types", [])
+                if reason := _enemy_item_reason(iid, tags, traits):
+                    row["priority"] += 2.0
+                    row["reasons"].append(reason)
+                    row["sources"].append("敌方阵容参考")
+                    if "机制规则 · 装备属性" not in row["sources"]:
+                        row.update(short_reason=reason, reason_summary=reason)
 
         # A completed item already present means the first-item proxy cannot
         # identify what was bound, so never suggest replacing that binding.
