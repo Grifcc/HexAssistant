@@ -45,12 +45,14 @@ def _item_ids(values):
     if not isinstance(values, (list, tuple)):
         raise ValueError("装备应是列表")
     result = []
-    for value in values[:16]:
+    for value in values:
         if isinstance(value, dict):
             value = value.get("id", value.get("itemID", value.get("item_id")))
         item_id = _identifier(value)
-        if item_id and item_id != "0" and item_id not in result:
+        if item_id and item_id != "0":
             result.append(item_id)
+            if len(result) == 16:
+                break
     return result
 
 

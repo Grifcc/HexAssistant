@@ -24,6 +24,8 @@ def compact_icons(source: Path, output: Path):
 
 def needed_for_haidou(name: str) -> bool:
     key = name.replace("\\", "/").lower()
+    if key == "rapidocr/models/ch_ppocr_mobile_v2.0_cls_mobile.onnx":
+        return False
     # GDI screen grabs and raster Qt widgets don't use video codecs, software
     # OpenGL, or the alternative Direct2D platform plugin.
     if key.startswith("cv2/opencv_videoio_ffmpeg") and key.endswith(".dll"):

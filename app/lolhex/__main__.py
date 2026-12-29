@@ -1,6 +1,6 @@
 """入口：python -m lolhex [选项]
 
-  （无参数）          启动助手（游戏浮窗）
+  （无参数）          启动海斗助手
   --headless          不显示浮窗，只跑识别（调试用）
   --refresh           只刷新数据并打印状态后退出
   --scan-image 文件   用一张游戏截图测试三选一识别（排查识别问题用）
@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import sys
 from logging.handlers import RotatingFileHandler
 
@@ -80,13 +79,19 @@ def main(argv=None) -> int:
     ap.add_argument("--scan-image")
     ap.add_argument("--hero")
     ap.add_argument("--debug", action="store_true")
-    ap.add_argument("--minimized", action="store_true", help="启动后只显示托盘（开机自启用）")
+    ap.add_argument("--minimized", action="store_true", help="启动时最小化主窗口")
     ap.add_argument("--self-test-gui", metavar="REPORT", help="离线检查打包后的 Qt 和窗口插件，写入 JSON 后退出")
     args = ap.parse_args(argv)
 
     if args.self_test_gui:
         from .gui_selftest import run
         return run(args.self_test_gui)
+
+    if not (args.headless or args.refresh or args.scan_image):
+        # The original GUI was retired. Use the personal startup path before
+        # opening any upstream log or loading the old telemetry configuration.
+        from haidou.__main__ import main as desktop
+        return desktop(["--minimized"] if args.minimized else [])
 
     _fix_stdio()
     from . import BETA, __version__, cloud
@@ -133,15 +138,6 @@ def main(argv=None) -> int:
         except KeyboardInterrupt:
             pass
         return 0
-
-    from .ui.overlay import run
-    try:
-        code = run(lambda: Engine(settings), minimized=args.minimized)
-    except KeyboardInterrupt:
-        code = 0
-    # 界面已关：直接结束进程，不等后台线程收尾（卡住时会占着程序文件，导致更新替换失败）
-    logging.shutdown()
-    os._exit(code or 0)
 
 
 if __name__ == "__main__":

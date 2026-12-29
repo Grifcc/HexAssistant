@@ -69,7 +69,9 @@ class NameMatcher:
                     claims.setdefault(k, set()).add(aid)
         self._folded.update({k: next(iter(ids)) for k, ids in claims.items() if len(ids) == 1})
         # 去掉标点后同名、一张带感叹号一张不带的（国服「罪恶快感」1322 和「罪恶快感！」3004）
-        self._bang_pair = {k for k in owners if len({self._bangs[i] for i in self._positions.get(k, ())}) == 2}
+        self._bang_pair = {k for k, positions in self._positions.items()
+                           if len({self._bangs[i] for i in positions}) == 2
+                           and len({self._ids[i] for i in positions}) > 1}
 
     def __len__(self) -> int:
         return len(self._keys)
@@ -92,7 +94,7 @@ class NameMatcher:
         if not q or not self._keys:
             return None, 0.0
         if exact := self._positions.get(q):
-            return self._pick(exact[0], text), 100.0
+            return self._pick(exact, text), 100.0
         if len(q) < 2:  # 只剩一个字（「邦！」、英雄「慎」）：只认完全一样的，模糊匹配太容易错
             return None, 0.0
         scorer = fuzz.ratio
@@ -117,28 +119,26 @@ class NameMatcher:
                 if score - other_score < self.min_margin:
                     return None, float(score)
                 break
-        if self._keys[pos] in self._bang_pair and not _has_bang(text) and _feature("bang_strict"):
+        if key in self._bang_pair and not _has_bang(text) and _feature("bang_strict"):
             # 模糊命中这一对、没读到感叹号：可能是漏读了感叹号，也可能是另一张，不猜（1.3.1，参考 #157）。
             # 一字不差的「罪恶快感」在上面已经按普通版返回
             return None, float(score)
-        return self._pick(pos, text), float(score)
+        return self._pick(self._positions[key], text), float(score)
 
     def exact(self, text: str) -> str | None:
         """规范化后整个名字（含别名）一字不差时返回 ID，否则 None。match 的 100 分也可能来自
         partial_ratio（「棱彩阶恶趣味」对「恶趣味」），不能当作完全对上。"""
         hits = self._positions.get(normalize(text))
-        return self._pick(hits[0], text) if hits else None
+        return self._pick(hits, text) if hits else None
 
-    def _pick(self, pos: int, text: str) -> str:
+    def _pick(self, positions: list[int], text: str) -> str:
         """去掉标点后同名的几个海克斯（4.0「罪恶快感！」和老的「罪恶快感」）：按有没有感叹号分。"""
-        same = self._positions[self._keys[pos]]
-        if len(same) == 1:
-            return self._ids[pos]
-        bang = _has_bang(text)
-        if self._bangs[pos] == bang:
-            return self._ids[pos]
-        return next((self._ids[i] for i in same if self._ids[i] != self._ids[pos] and self._bangs[i] == bang),
-                    self._ids[pos])
+        if len(positions) > 1:
+            bang = _has_bang(text)
+            for i in positions:
+                if self._bangs[i] == bang:
+                    return self._ids[i]
+        return self._ids[positions[0]]
 
 
 def _has_bang(s: str) -> bool:

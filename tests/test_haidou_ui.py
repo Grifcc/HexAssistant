@@ -5,8 +5,8 @@ from copy import deepcopy
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from haidou.ui import MainWindow
 
@@ -44,6 +44,16 @@ class FakeController(QObject):
     def set_offer(self, ids):
         self.calls.append(("set_offer", ids))
         self.state["context"]["offer"] = ids
+        self.changed.emit()
+
+    def reset_session(self):
+        self.calls.append(("reset_session",))
+        self.state["context"]["offer"] = []
+        self.changed.emit()
+
+    def start_observation(self):
+        self.calls.append(("start_observation",))
+        self.state["observing"] = True
         self.changed.emit()
 
     def confirm_augment(self, aid):
@@ -114,6 +124,55 @@ def test_unapplied_manual_offer_is_not_replaced_by_poll(window):
     win._apply_offer()
     assert ctrl.state["context"]["offer"] == ["20", "20", "30"]
     assert not win._offers_dirty
+
+
+@pytest.mark.parametrize("action", ["reset", "hero", "start", "toggle"])
+def test_manual_edit_releases_ocr_on_context_change(window, action):
+    win, ctrl = window
+    selector = win.cards[0].selector
+    selector.setEditText("未完成的输入")
+    assert win._offers_dirty
+    if action == "reset":
+        next(b for b in win.findChildren(QPushButton) if b.text() == "新的一局").click()
+        assert ("reset_session",) in ctrl.calls
+        assert selector.currentData() == ""
+    elif action == "hero":
+        win.hero_combo.setCurrentIndex(win.hero_combo.findData("2"))
+        win._hero_changed()
+        assert ("set_hero", "2") in ctrl.calls
+    else:
+        (win.start_button if action == "start" else win.overlay_switch).click()
+        assert ("start_observation",) in ctrl.calls
+    assert not win._offers_dirty
+    # The underlying index and previous snapshot can both be unchanged.
+    assert selector.currentText() == selector.itemText(selector.currentIndex())
+    ctrl.state["context"]["offer"] = ["30", "20", "10"]
+    ctrl.changed.emit()
+    assert selector.currentData() == "30"
+
+
+def test_rule_notice_source_tooltip_and_win_rate_sort(window):
+    win, ctrl = window
+    assert win.rule_notice.isHidden()
+    coverage = {"enabled": False, "note": "版本未匹配，已停用机制规则，仅使用基础统计。"}
+    ctrl.state["evaluation"]["rule_coverage"] = coverage
+    source = "单件装备统计（全体分段） + 三件套统计"
+    ctrl.state["equipment"][0].update(source=source, reason="短列也可能截断建议")
+    ctrl.changed.emit()
+    assert not win.rule_notice.isHidden() and win.rule_notice.text() == coverage["note"]
+    table = win.equipment_table
+    assert table.item(0, 5).text() == "路线+统计" and table.item(0, 5).toolTip() == source
+    assert table.item(0, 6).toolTip() == "短列也可能截断建议"
+    assert not table.item(0, 1).toolTip()
+    assert win._source_label("机制规则 · 装备属性 + 机制规则 · 已选海克斯") == "机制规则"
+    assert win._source_label("命运之武器资料建议（非统计） · 全体") == "命运参考"
+    assert win._source_label("鞋类持有统计（全体分段）") == "鞋类统计"
+    coverage["enabled"] = True
+    ctrl.changed.emit()
+    assert win.rule_notice.isHidden()
+    header = win.stats_table.horizontalHeader()
+    assert header.sortIndicatorSection() == 2
+    assert header.sortIndicatorOrder() == Qt.SortOrder.DescendingOrder
 
 
 def test_confirm_is_explicit_and_disappearing_offer_does_not_confirm(window):

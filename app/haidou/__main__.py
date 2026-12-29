@@ -4,9 +4,53 @@ import argparse
 import json
 import logging
 import os
+from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 import sys
 from pathlib import Path
+
+
+@contextmanager
+def _instance_guard(home):
+    """Keep the named object alive for the whole interactive session."""
+    if home is None or sys.platform != "win32":
+        yield True
+        return
+
+    import ctypes
+    import hashlib
+    from ctypes import wintypes
+
+    profile = os.path.normcase(home.resolve()).encode("utf-8")
+    name = "Local\\HaidouAssistant-" + hashlib.sha256(profile).hexdigest()
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    ctypes.set_last_error(0)
+    handle = kernel.CreateMutexW(None, False, name)
+    error = ctypes.get_last_error()
+    if not handle:
+        if error == 5:  # The same profile may already be open elevated.
+            yield False
+            return
+        raise ctypes.WinError(error)
+    try:
+        yield error != 183  # ERROR_ALREADY_EXISTS
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _already_running():
+    # Titles are identical across profiles. Avoid activating a different
+    # profile's window and dismiss the notice even on an unattended launch.
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    notice = QMessageBox(QMessageBox.Information, "海斗助手", "海斗助手已在使用此数据目录。")
+    QTimer.singleShot(1600, notice.accept)
+    notice.exec()
 
 
 class _OverlaySession:
@@ -40,6 +84,7 @@ def main(argv=None):
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     parser = argparse.ArgumentParser(description="海斗助手 · 个人研究版")
     parser.add_argument("--offline", action="store_true", help="不连接本机客户端")
+    parser.add_argument("--minimized", action="store_true", help=argparse.SUPPRESS)
     tests = parser.add_mutually_exclusive_group()
     tests.add_argument("--self-test", metavar="REPORT", help="离线启动检查并保存 JSON 后退出")
     tests.add_argument("--check-client", metavar="REPORT", help="只读检查本机客户端连接，保存脱敏结果后退出")
@@ -70,6 +115,14 @@ def main(argv=None):
         requests.Session.request = block_network
     from .paths import initialize
     home = initialize()
+    with _instance_guard(None if args.self_test else home) as first:
+        if not first:
+            _already_running()
+            return 0
+        return _run_desktop(args, home)
+
+
+def _run_desktop(args, home):
     handler = RotatingFileHandler(home / "haidou.log", maxBytes=2_000_000, backupCount=2, encoding="utf-8")
     logging.basicConfig(handlers=[handler], level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     from PySide6.QtCore import QTimer
@@ -94,7 +147,10 @@ def main(argv=None):
         app.setWindowIcon(app_icon())
         window = MainWindow(controller)
         overlay = _OverlaySession(controller)
-        window.show()
+        if args.minimized and not args.self_test:
+            window.showMinimized()
+        else:
+            window.show()
         if not controller.offline:
             QTimer.singleShot(300, controller.connect_at_startup)
         app.aboutToQuit.connect(controller.close)
@@ -124,7 +180,9 @@ def main(argv=None):
                     test_image = Image.new("RGB", (640, 100), "white")
                     ImageDraw.Draw(test_image).text((20, 15), "海克斯强化 珠光护手", fill="black",
                         font=ImageFont.truetype(str(fonts / "msyh.ttc"), 42))
-                    lines = OCR.get().detect(np.asarray(test_image)[:, :, ::-1].copy(), max_upscale=1.0)
+                    ocr = OCR.get()
+                    assert getattr(ocr._engine, "text_cls", None) is None, "不应初始化方向分类器"
+                    lines = ocr.detect(np.asarray(test_image)[:, :, ::-1].copy(), max_upscale=1.0)
                     recognized = " ".join(line.text for line in lines)
                     assert "珠光护手" in recognized, recognized
                     overlay.ensure()

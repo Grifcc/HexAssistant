@@ -90,6 +90,48 @@ def test_preview_changes_gear_without_writing_live_picks_or_querying_players(ui)
     assert c.session.snapshot() == saved and not jobs
 
 
+def test_preview_copies_build_and_chosen_group_gets_fresh_candidates(ui):
+    c, w, jobs = ui
+    c.session.set_hero("22")
+    c.session.set_band("high")
+    c.session.set_items(["1058", "1058"])
+    c.session.set_gold(2450)
+    c.session.set_offer(["1030", "1097", "1318"])
+    c.session.confirm_augment("1030")
+    c.session.confirm_augment("1237")
+    c.session.confirm_augment("1002", extra=True, granted_by="1237")
+    before = c.session.snapshot()
+    w._preview_overlay()
+    panel = w._preview
+    state = panel.controller.session.snapshot()
+    for key in ("champion_id", "band", "items", "gold", "confirmed_augments", "extra_augments"):
+        assert state[key] == before[key]
+    assert "2,450" in w.toast.text()
+    assert state["session_id"] != before["session_id"]
+    assert len(state["offer"]) == 3 and not set(state["offer"]).intersection(state["confirmed_augments"])
+    assert not state["last_offer"]["choice"] and panel.offer_buttons[0].isEnabled()
+    panel.offer_buttons[0].click()
+    panel.controller.remove_augment("1237")
+    assert panel.controller.session.snapshot()["confirmed_augments"] == ["1030", state["offer"][0]]
+    w._close_preview()
+    assert c.session.snapshot() == before and not jobs
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_preview_can_use_open_current_or_recent_offer(ui, active):
+    c, w, _ = ui
+    c.session.set_gold(0)
+    slots = ["1097", "1318", "1002", "1030"]
+    c.session.set_offer(slots)
+    if not active:
+        c.session.set_offer([])
+    w.refresh()
+    w._preview_overlay()
+    state = w._preview.controller.session.snapshot()
+    assert state["offer"] == slots and state["gold"] == 1400
+    assert state["last_offer"]["id"] != c.session.snapshot()["last_offer"]["id"]
+
+
 def test_start_auto_query_only_when_observing_and_one_at_a_time(ui):
     c, w, jobs = ui
     c._apply_live_state(playing(), {})

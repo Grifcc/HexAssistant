@@ -23,8 +23,9 @@ import shutil
 import threading
 import time
 import math
+from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import requests
 
@@ -307,9 +308,35 @@ def _band_shrink(tables_all: tuple[dict, dict], tables_band: tuple[dict, dict]) 
     return int(min(SHRINK_MAX, max(SHRINK_MIN, 0.25 / tau2)))
 
 
+def _patch_tuple(value) -> tuple[int, ...]:
+    """按游戏的大、小版本比较；缺失或无法解析的版本排在已知版本之前。"""
+    try:
+        major, minor = str(value).split(".", 2)[:2]
+        if major.isdecimal() and minor.isdecimal():
+            return int(major), int(minor)
+    except ValueError:
+        pass
+    return ()
+
+
+def _snapshot_key(snapshot_at, patch, seq):
+    try:
+        stamp = datetime.fromisoformat(str(snapshot_at).replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        stamp = stamp.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        stamp = datetime.min.replace(tzinfo=timezone.utc)
+    return stamp, _patch_tuple(patch), int(seq or 0)
+
+
+def _manifest_key(manifest):
+    return _snapshot_key(manifest.get("snapshot_at"), manifest.get("patch"), manifest.get("seq"))
+
+
 def load_best(folders: list) -> Dataset | None:
     """在几个候选目录里挑样本最新、校验通过的一份。候选可以是 (目录, 来源)，也可以是已经构造好的 Dataset。"""
-    best = None
+    best = best_key = None
     for item in folders:
         if isinstance(item, Dataset):
             ds = item
@@ -321,8 +348,9 @@ def load_best(folders: list) -> Dataset | None:
                 if (Path(folder) / "latest.json").exists():
                     log.warning("统计数据 %s 不能用：%s", folder, e)
                 continue
-        if best is None or (ds.snapshot_at, ds.patch, ds.seq) > (best.snapshot_at, best.patch, best.seq):
-            best = ds
+        key = _snapshot_key(ds.snapshot_at, ds.patch, ds.seq)
+        if best_key is None or key > best_key:
+            best, best_key = ds, key
     return best
 
 
@@ -339,19 +367,16 @@ def newer_manifest(remote: dict, current: Dataset | None) -> bool:
     """样本时间优先；同快照按发布序号防回退，再兼容同序号内容修订。"""
     if current is None:
         return True
-    remote_time = (str(remote.get("snapshot_at") or ""), str(remote.get("patch") or ""))
-    current_time = (current.snapshot_at, current.patch)
-    remote_seq = int(remote.get("seq") or 0)
+    remote_key = _manifest_key(remote)
+    current_key = _snapshot_key(current.snapshot_at, current.patch, current.seq)
     # 同期公开数据可能只包含基础分段，时间修订也不能使已有分段丢失。
-    if remote_seq == current.seq and any(name.startswith("bands/") and name not in remote["files"]
-                                          for name in current.manifest["files"]):
+    if remote_key[2] == current.seq and any(name.startswith("bands/") and name not in remote["files"]
+                                            for name in current.manifest["files"]):
         return False
-    if remote_time != current_time:
-        return remote_time > current_time
-    if remote_seq != current.seq:
-        return remote_seq > current.seq
-    ident = json.dumps([remote_time[1], remote_time[0], remote["files"]], sort_keys=True)
-    return hashlib.sha256(ident.encode("utf-8")).hexdigest()[:12] != current.revision
+    if remote_key != current_key:
+        return remote_key > current_key
+    # 同一时刻的时区写法不同不算内容修订；仍逐项比较完整文件清单（含 SHA-256）。
+    return remote["files"] != current.manifest["files"]
 
 
 PACK_FORMAT = "aramhex-pack-1"
@@ -400,11 +425,11 @@ def _manifest_sites(sites):
     return sites
 
 
-def _fetch_file(url: str, timeout: float, on_bytes, maximum: int | None = None, *, sites=None) -> bytes:
+def _fetch_file(url: str, timeout: float, on_bytes, maximum: int | None = None, *, sites=None, request=None) -> bytes:
     if official.is_resource(url):
         kind, name = official.split(url)
         return official.download(kind, name, sites if sites is not None else cloud.assistant_sites(kind), on_bytes, maximum)
-    return http.fetch(url, timeout=timeout, headers=cloud.headers(), on_bytes=on_bytes)
+    return http.fetch(url, timeout=timeout, headers=cloud.headers(), on_bytes=on_bytes, request=request)
 
 
 def _line_name(base: str) -> str:
@@ -421,6 +446,9 @@ def download(base_url: str, manifest: dict, dest: Path, timeout: float = 30, pro
     path = str(manifest.get("path") or "").strip("/")
     if not path or ".." in path:
         raise DatasetError("数据清单没有 path")
+    raw_github = urlsplit(base_url).hostname == "raw.githubusercontent.com"
+    if raw_github and pack_only:
+        raise DatasetError("GitHub 公开源只提供逐个文件下载")
     tmp = dest.with_name(dest.name + ".new")
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
@@ -431,32 +459,35 @@ def download(base_url: str, manifest: dict, dest: Path, timeout: float = 30, pro
         done[0] += n
         if progress:
             progress(done[0], total)
-    files = None
     try:
-        files = unpack(_fetch_file(f"{base_url}/{path}.pack.xz", timeout, lambda n: progress and progress(0, 0), sites=sites))
-        log.info("统计数据用压缩包下载：%s", _line_name(base_url))
-    except Exception as e:
-        if pack_only or (isinstance(e, requests.HTTPError) and e.response is not None
-                         and e.response.status_code in (401, 403, 429)):
-            shutil.rmtree(tmp, ignore_errors=True)
-            raise
-        log.debug("没有可用的压缩包（%s），逐个文件下载", type(e).__name__)
-    try:
-        for name, f in manifest["files"].items():
-            body = files.get(name) if files else None
-            if body is None or hashlib.sha256(body).hexdigest() != f["sha256"]:
-                if pack_only:
-                    raise DatasetError("备用压缩包与清单不符")
-                if files:
-                    log.info("压缩包里的 %s 对不上，改为逐个文件下载", name)
-                    files = None
-                body = _fetch_file(f"{base_url}/{path}/{name}", timeout, on_bytes,
-                                   f["size"] if type(f.get("size")) is int else None, sites=_manifest_sites(sites))
-            if hashlib.sha256(body).hexdigest() != f["sha256"] or ("size" in f and len(body) != f["size"]):
-                raise DatasetError(f"{name} 校验不对（下载不完整或文件被改过）")
-            out = _dataset_file(tmp, name)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(body)
+        files = None
+        with requests.Session() as session:
+            if not raw_github:
+                try:
+                    files = unpack(_fetch_file(f"{base_url}/{path}.pack.xz", timeout,
+                                               lambda n: progress and progress(0, 0), sites=sites, request=session.get))
+                    log.info("统计数据用压缩包下载：%s", _line_name(base_url))
+                except Exception as e:
+                    if pack_only or (isinstance(e, requests.HTTPError) and e.response is not None
+                                     and e.response.status_code in (401, 403, 429)):
+                        raise
+                    log.debug("没有可用的压缩包（%s），逐个文件下载", type(e).__name__)
+            for name, f in manifest["files"].items():
+                body = files.get(name) if files else None
+                if body is None or hashlib.sha256(body).hexdigest() != f["sha256"]:
+                    if pack_only:
+                        raise DatasetError("备用压缩包与清单不符")
+                    if files:
+                        log.info("压缩包里的 %s 对不上，改为逐个文件下载", name)
+                        files = None
+                    body = _fetch_file(f"{base_url}/{path}/{name}", timeout, on_bytes,
+                                       f["size"] if type(f.get("size")) is int else None,
+                                       sites=_manifest_sites(sites), request=session.get)
+                if hashlib.sha256(body).hexdigest() != f["sha256"] or ("size" in f and len(body) != f["size"]):
+                    raise DatasetError(f"{name} 校验不对（下载不完整或文件被改过）")
+                out = _dataset_file(tmp, name)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(body)
         (tmp / "latest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
         Dataset(tmp, "downloaded")  # 整份再核一遍（含可消费结构）
         old = dest.with_name(dest.name + ".old")
@@ -844,8 +875,7 @@ class PublicStore(DataStore):
                  for d in idx.get("datasets") or [] if d.get("mode") == self.event["mode"]]
         if not cands:
             return False
-        remote = max(cands, key=lambda d: (str(d.get("snapshot_at") or ""), str(d.get("patch") or ""),
-                                          int(d.get("seq") or 0)))
+        remote = max(cands, key=_manifest_key)
         cur = load_best(_cached_folders(self.event_dir))
         if cur and cur.mode == self.event["mode"] and not newer_manifest(remote, cur):
             return False

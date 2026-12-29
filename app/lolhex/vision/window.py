@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import ntpath
 import os
 import sys
 import threading
@@ -25,6 +26,7 @@ def _configure_user32(user32) -> None:
     hwnd, flag = wintypes.HWND, wintypes.BOOL
     signatures = (
         ("FindWindowW", (wintypes.LPCWSTR, wintypes.LPCWSTR), hwnd),
+        ("FindWindowExW", (hwnd, hwnd, wintypes.LPCWSTR, wintypes.LPCWSTR), hwnd),
         ("GetForegroundWindow", (), hwnd),
         ("SetForegroundWindow", (hwnd,), flag),
         ("IsWindow", (hwnd,), flag),
@@ -86,7 +88,26 @@ def find_game_window() -> int:
 
 
 def find_client_window() -> int:
-    return _find(CLIENT_CLASS, None)
+    """Riot 启动器也用 RCLIENT，仅在映像名确认属于英雄联盟时才交给识别线程。"""
+    if not IS_WINDOWS:
+        return 0
+    from haidou.providers import _process_image_path
+    u = ctypes.windll.user32
+    hwnd = 0
+    # 按类名枚举桌面顶层窗口。窗口排序可能在查询期间改变，避免重复遍历。
+    seen = set()
+    while hwnd := u.FindWindowExW(None, hwnd, CLIENT_CLASS, None):
+        if hwnd in seen:
+            break
+        seen.add(hwnd)
+        if not u.IsWindowVisible(hwnd):
+            continue
+        pid = wintypes.DWORD()
+        if u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)):
+            image = _process_image_path(pid.value)
+            if image and ntpath.basename(image).casefold() == "leagueclientux.exe":
+                return hwnd
+    return 0
 
 
 def client_rect(hwnd: int) -> Rect | None:
@@ -143,11 +164,22 @@ def dpi_info(hwnd: int = 0) -> str:
 
 # 贴在客户端/游戏上的自己的悬浮小窗：点它时前台变成它，但画面上客户端还在，按客户端仍在前台算
 _companions: set[int] = set()
+_companions_lock = threading.Lock()
+
+
+def _live_companions(add: int = 0) -> frozenset[int]:
+    # UI 线程可能正在创建/销毁窗口。只在锁内更新集合，检查遮挡时用快照。
+    with _companions_lock:
+        if add:
+            _companions.add(int(add))
+        if IS_WINDOWS:
+            u = ctypes.windll.user32
+            _companions.difference_update([h for h in _companions if not u.IsWindow(h)])
+        return frozenset(_companions)
 
 
 def add_companion(hwnd: int) -> None:
-    if hwnd:
-        _companions.add(int(hwnd))
+    _live_companions(hwnd)
 
 
 # 1.3.1：客户端没在前台时，浮窗图标那一点是不是被别的程序盖住了。只看图标那一点，
@@ -172,8 +204,9 @@ class TopWindow:
 def covering(above, x: int, y: int, target_pid: int, own_pid: int) -> TopWindow | None:
     """above：目标窗口上面的顶层窗口，从紧挨着的往上。返回第一个盖住 (x, y) 的，没有返回 None。
     目标程序自己的弹窗、本程序的窗口、看不见的、鼠标穿透的透明层不算。"""
+    companions = _live_companions()
     for w in above:
-        if w.pid in (target_pid, own_pid) or w.hwnd in _companions:
+        if w.pid in (target_pid, own_pid) or w.hwnd in companions:
             continue
         if not w.visible or w.minimized or w.cloaked or w.click_through or w.rect is None:
             continue
@@ -314,10 +347,14 @@ _last_other = 0
 _fg_hook = None
 
 
-def _on_foreground(hwnd) -> None:
+def _on_foreground(hwnd) -> bool:
+    """记录上一次外部前台窗口，返回这次前台是否为自己的悬浮窗。"""
     global _last_other
-    if hwnd and int(hwnd) not in _companions:
+    if hwnd in _live_companions():
+        return True
+    if hwnd:
         _last_other = int(hwnd)
+    return False
 
 
 def watch_foreground() -> None:
@@ -345,8 +382,7 @@ def is_foreground(hwnd: int) -> bool:
     if not IS_WINDOWS or not hwnd:
         return False
     fg = ctypes.windll.user32.GetForegroundWindow() or 0
-    if fg not in _companions:
-        _on_foreground(fg)
+    if not _on_foreground(fg):
         return fg == hwnd
     if ctypes.windll.user32.IsIconic(hwnd):
         return False
@@ -399,7 +435,7 @@ def describe(hwnd: int) -> str:
     pid = wintypes.DWORD()
     u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     own = "，本程序" if pid.value == os.getpid() else ""
-    mark = "，浮窗" if int(hwnd) in _companions else ""
+    mark = "，浮窗" if int(hwnd) in _live_companions() else ""
     return f"{buf.value or '?'}{own}{mark}"
 
 

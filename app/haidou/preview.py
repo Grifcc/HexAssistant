@@ -11,10 +11,25 @@ class Preview:
         self.session = SessionStore()
         self.session.set_hero(source.get("champion_id") or "1")
         self.session.set_band(source.get("band", "all"))
-        self.session.set_gold(1400)
+        self.session.set_items(source.get("items", []))
+        gold = source.get("gold")
+        self.session.set_gold(gold if gold is not None and gold > 0 else 1400)
+        if source.get("patch"):
+            self.session.update_live({"patch": source["patch"]})
+        confirmed = source.get("confirmed_augments", [])
+        extras = source.get("extra_augments", {})
+        for aid in confirmed:
+            self.session.confirm_augment(aid, extra=aid in extras, granted_by=extras.get(aid))
+
         group = source.get("last_offer") or {}
-        sample = ["1030", "1097", "1318", "1002"]
-        self.session.set_offer(group["slots"] if len(group.get("slots", [])) == count else sample[:count])
+        slots = source.get("offer") or group.get("slots") or []
+        if group.get("choice") or len(slots) != count or not any(a and a not in confirmed for a in slots):
+            samples = ["1030", "1097", "1318", "1002"]
+            slots = [aid for aid in samples if aid not in confirmed]
+            if len(slots) < count:
+                slots.extend(row["id"] for row in self.catalog.augment_choices()
+                             if row["id"] not in confirmed and row["id"] not in samples)
+        self.session.set_offer(slots[:count])
         self._records = OpponentHistory(controller)
         self._opponents = []
         if controller._connected and controller.account.get("id"):

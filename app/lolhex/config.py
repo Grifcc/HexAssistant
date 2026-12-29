@@ -12,12 +12,11 @@ import math
 import logging
 import os
 import re
-import secrets
 import sys
 import tempfile
 import threading
 import time
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import InitVar, asdict, dataclass, field, fields
 from pathlib import Path
 
 
@@ -55,7 +54,7 @@ DEFAULT_OVERLAY_HOTKEY = ""
 OVERLAY_BGS = (("standard", "透明"), ("dark", "半透明"), ("solid", "不透明"))
 # 去掉的设置项：老设置文件里有也不再写回（1.1.1 删了 2999 接口；浮窗不再对截图隐身，录屏开关也删了；
 # 自动截图只是调试用，设置页去掉，只在调试模式（debug.txt）下截）
-REMOVED = {"use_liveclient", "allow_capture", "auto_screenshot"}
+REMOVED = {"use_liveclient", "allow_capture", "auto_screenshot", "debug_mode"}
 # 识别频率：各种扫描间隔乘以这个倍数。电脑配置低时放慢，省 CPU
 SPEEDS = {
     "standard": ("标准（推荐）", 1.0),
@@ -121,13 +120,12 @@ _RANGES = {
 
 
 def _check_fields(s, log) -> None:
-    """读设置时逐项按默认值的类型检查：类型不对、不是有限数的回到默认值，间隔类的收回到 _RANGES。
-    send_usage 另有更宽的认法（见 load），这里不管。"""
+    """读设置时逐项按默认值的类型检查，类型错误或数值非有限时恢复默认值。"""
     dflt = type(s)()
     bad = []
     for f in fields(s):
         name, base, v = f.name, getattr(dflt, f.name), getattr(s, f.name)
-        if name == "send_usage" or not isinstance(base, (bool, int, float, str)):
+        if not isinstance(base, (bool, int, float, str)):
             continue
         if isinstance(base, bool):
             ok = isinstance(v, bool)
@@ -270,17 +268,18 @@ class Settings:
     seen_welcome: bool = False
     # 游戏客户端的语言（外服）：zh_CN 中文（国服，繁中台服、马来西亚服简中也认）/ en_US / ja_JP，见 i18n.py
     game_lang: str = "zh_CN"
-    # 匿名使用统计：第一次打开时随机生成的编号（和硬件、账号无关，重装就是新的），发往官网的请求带上（见 cloud.headers）。
-    # 界面上不显示；要关就把 config.json 里的 send_usage 改成 false
+    # 保留旧接口字段。旧配置中的默认开启值不能作为同意发送使用统计的依据。
     install_id: str = ""
-    send_usage: bool = True
+    send_usage: bool = False
     # 玩家自己在设置里改过的项（1.1.1）：云控改默认值时不碰这些（见 cloudsettings.py）
     user_set: list = field(default_factory=list)
     extra: dict = field(default_factory=dict)
 
-    def __post_init__(self):
+    debug_mode: InitVar[bool] = False
+
+    def __post_init__(self, debug_mode):
         self.forced: dict = {}  # 云控正在强制的项 → 玩家原来的值；存文件时写原来的值
-        self.debug_mode = False  # 调试模式（debug.txt / --debug / 测试版）：详细日志 + 自动截图；不存进设置文件
+        self.debug_mode = debug_mode  # 仅本次运行生效，不读取或写入设置文件
         self._lock = threading.RLock()  # 界面线程和后台线程（上传日志等）都会存设置
 
     def set_by_user(self, key: str, value) -> None:
@@ -304,11 +303,11 @@ class Settings:
         log = logging.getLogger(__name__)
         data: dict = {}
         broken = False
-        raw = b""
         if path.exists():
             try:
-                raw = path.read_bytes()
-                data = _parse_config(raw)
+                data = _parse_config(path.read_bytes())
+                data.pop("install_id", None)
+                data.pop("send_usage", None)
             except (OSError, ValueError) as e:
                 broken = True
                 log.warning("设置文件读不了：%s", e)
@@ -329,10 +328,6 @@ class Settings:
             s.user_set = [f.name for f in fields(cls) if f.name in data and f.name not in ("extra", "user_set")
                           and getattr(s, f.name) != getattr(dflt, f.name)]
         s.fresh_install = not data and not broken  # 没有设置文件：第一次装（用来区分「刚安装」和「刚更新」）
-        if not isinstance(s.install_id, str) or not re.fullmatch(r"[0-9a-f]{16}", s.install_id):
-            s.install_id = ""  # 手改坏了：重新生成（不是字符串时请求头发不出去）
-        if not isinstance(s.send_usage, bool):
-            s.send_usage = str(s.send_usage).strip().lower() in ("true", "1", "yes", "on")  # 认不出就当关了
         from .rank import valid_result
         if s.my_rank != {} and not valid_result(s.my_rank):
             s.my_rank = {}
@@ -363,10 +358,6 @@ class Settings:
         if s.data_band == "top":
             s.data_band = "high"  # 1.1.1 去掉「顶尖」，和「高分」合成「前 5%」
         if broken:
-            # 实在读不懂：原文件留个备份，后面照常写新的；用户在里面关没关匿名统计看不出来，这次就当关了，
-            # 能从原文里找到 "send_usage": true/false 就照它的
-            m = re.search(rb'"send_usage"\s*:\s*(true|false)', raw)
-            s.send_usage = bool(m) and m.group(1) == b"true"
             s.seen_welcome = True  # 不是新装，别再弹欢迎框
             backup = path.with_name(path.name + ".broken")
             if backup.exists():  # 以前也坏过：不覆盖上一次的备份
@@ -376,8 +367,7 @@ class Settings:
                 log.warning("坏的设置文件改名为 %s，这次用默认设置", backup.name)
             except OSError as e:
                 log.warning("坏的设置文件没法改名：%s", e)
-        if hotkey_migrated or not s.install_id or not path.exists():
-            s.install_id = s.install_id or secrets.token_hex(8)
+        if hotkey_migrated or not path.exists():
             s.save(path)
         return s
 
@@ -393,6 +383,8 @@ class Settings:
             data.update(self.forced)  # 云控强制的项存玩家原来的值：云控撤掉就恢复
             extra = data.pop("extra", {}) or {}
             data.update(extra)
+            data.pop("install_id", None)
+            data["send_usage"] = False
             text = json.dumps(data, ensure_ascii=False, indent=2)
             try:
                 atomic_write_text(path, text)

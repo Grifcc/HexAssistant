@@ -33,8 +33,24 @@ def test_release_filter_preserves_image_io_runtime_and_platforms():
                  "PySide6/translations/qt_zh_CN.qm", "PySide6/MSVCP140_1.dll"):
         assert assets.needed_for_haidou(path)
     for path in ("cv2/opencv_videoio_ffmpeg500_64.dll", "PySide6/opengl32sw.dll",
+                 "rapidocr/models/ch_ppocr_mobile_v2.0_cls_mobile.onnx",
                  "onnxruntime/capi/onnxruntime.dll", "PySide6/translations/qt_de.qm"):
         assert not assets.needed_for_haidou(path.replace("/", chr(92)))
+
+
+def test_ocr_loads_only_detection_and_recognition(monkeypatch):
+    import rapidocr.main as rapid
+    import requests
+    from lolhex.vision.ocr import OCR
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("OCR must initialize offline without a direction classifier")
+
+    monkeypatch.setattr(rapid, "TextClassifier", unexpected)
+    monkeypatch.setattr(requests.Session, "request", unexpected)
+    engine = OCR()._engine
+    assert not engine.use_cls and getattr(engine, "text_cls", None) is None
+    assert engine.text_det.session and engine.text_rec.session
 
 
 def test_overlay_starts_once_and_timer_sleeps_outside_observation(monkeypatch):

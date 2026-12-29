@@ -6,7 +6,7 @@ import json
 import logging
 from functools import lru_cache
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QPushButton, QScrollArea,
@@ -807,7 +807,7 @@ class EquipmentPanel(_PanelFrame):
                 self._drag = event.position().toPoint() + self.head.pos()
                 return True
             if event.type() == QEvent.MouseMove and self._drag and event.buttons() & Qt.LeftButton:
-                scale = self.devicePixelRatioF() or 1
+                scale = 1 if self._preview else self.devicePixelRatioF() or 1
                 point = event.globalPosition()
                 x, y = win.cursor_pos() if self._native else (point.x() * scale, point.y() * scale)
                 r = self._target
@@ -820,6 +820,10 @@ class EquipmentPanel(_PanelFrame):
         return super().eventFilter(obj, event)
 
     def place(self, rect, hwnd=0, preview=False, *, picking=None):
+        # A preview stays entirely in Qt's logical desktop coordinates. In
+        # particular, a secondary monitor's origin must not be scaled by DPR.
+        if preview and isinstance(rect, QRect):
+            rect = win.Rect(*rect.getRect())
         self._target, self.target_hwnd, self._preview = rect, hwnd, preview
         self.close_preview.setVisible(preview)
         if picking is None:
@@ -827,7 +831,7 @@ class EquipmentPanel(_PanelFrame):
         # Coordinates from the game are physical. Qt widget sizes are logical.
         # A move between monitors may update the device ratio synchronously.
         for _ in range(2):
-            scale = self.devicePixelRatioF() or 1.0
+            scale = 1.0 if preview else self.devicePixelRatioF() or 1.0
             margin = max(3, round(min(rect.width, rect.height) * .014))
             avail_w = int((rect.width - margin * 2) / scale)
             avail_h = int((rect.height - margin * 2) / scale)
@@ -882,21 +886,24 @@ class EquipmentPanel(_PanelFrame):
                     widget.move(round(x / scale), round(y / scale))
                     if not widget.isVisible():
                         widget.show()
-            if self.devicePixelRatioF() == scale:
+            if preview or self.devicePixelRatioF() == scale:
                 break
-        actual = win.window_rect(int(surface.winId())) if self._native else None
-        win.set_drawn(DRAW_KEY, [actual or target])
+        if not self._preview:
+            actual = win.window_rect(int(surface.winId())) if self._native else None
+            win.set_drawn(DRAW_KEY, [actual or target])
 
     def hideEvent(self, event):
         self._drag = None
         self.picker.hide()
         self.body.setVisible(self.expanded and not self._compact_for_cards)
-        win.set_drawn(DRAW_KEY, [])
+        if not self._preview:
+            win.set_drawn(DRAW_KEY, [])
         super().hideEvent(event)
 
     def closeEvent(self, event):
         self.picker.close()
-        win.set_drawn(DRAW_KEY, [])
+        if not self._preview:
+            win.set_drawn(DRAW_KEY, [])
         super().closeEvent(event)
 
 
@@ -1008,4 +1015,3 @@ class GameOverlay(QObject):
         self.timer.stop()
         for widget in (self.badges, self.champ, self.panel):
             widget.close()
-        win.set_drawn(DRAW_KEY, [])

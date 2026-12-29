@@ -27,7 +27,7 @@ Copy-Item -LiteralPath README.md -Destination $stage
 Copy-Item -LiteralPath LICENSE,NOTICE.md -Destination $stage
 Copy-Item -LiteralPath licenses -Destination $stage -Recurse
 New-Item -ItemType Directory -Force -Path "$stage/docs", "$stage/research" | Out-Null
-Copy-Item -LiteralPath docs/0.1.2连接修复.md,docs/0.2.0试用说明.md,docs/0.2.7性能测试.md,docs/导入格式.md -Destination "$stage/docs/"
+Get-ChildItem -Path docs -Filter *.md -File | Copy-Item -Destination "$stage/docs/"
 Copy-Item -LiteralPath docs/images -Destination "$stage/docs/" -Recurse
 Copy-Item -LiteralPath research/SOURCE_SNAPSHOT.json -Destination "$stage/research/"
 if ($StageOnly) {

@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 
 from lolhex import recommend as upstream
-from .offer_context import offer_adjustments
+from .offer_context import STACKED_TEAR, is_finished_item, offer_adjustments
 from .offer_rating import rank_offer, rate, synergy_adjustments, synergy_counts, synergy_index
 
 
@@ -210,12 +210,14 @@ class _Shop:
         self.mayhem = queue in ("", "0") or queue in MAYHEM_QUEUES
         self.ids, self.names = _owned(catalog, context)
         self.meta = catalog.item_metadata() if hasattr(catalog, "item_metadata") else {}
+        # Count actual items before expanding any ownership aliases or
+        # consumed quest items. Those are filters, not additional slots.
+        self.complete = {iid for iid in self.ids
+                         if is_finished_item(iid, self.meta.get(iid) or catalog.static_item(iid))}
         self.ingredients = {}
         self.boots = set()
-        versions = catalog.metadata
-        data_patch = _patch(versions.get("patch"))
-        same_patch = (data_patch == _patch(versions.get("static_patch") or data_patch)
-                      == _patch(context.get("patch") or data_patch))
+        data_patch = _patch(catalog.metadata.get("patch"))
+        same_patch = data_patch == _patch(context.get("patch") or data_patch)
         for iid, meta in self.meta.items():
             if meta.get("name") in self.names:
                 self.ids.add(iid)
@@ -226,17 +228,19 @@ class _Shop:
                     self.ingredients.setdefault(str(target), []).append(iid)
         # A stacked tear item counts as its original finished item. A spent
         # armguard still composes into Zhonya's but cannot be bought separately.
-        if enabled:
-            for upgraded, base in (("3040", "3003"), ("3042", "3004"), ("3121", "3119"), ("2421", "2420")):
+        known_recipes = same_patch and data_patch in _rules()["patches"]
+        if known_recipes:
+            for upgraded, base in STACKED_TEAR.items():
                 if upgraded in self.ids:
                     self.ids.add(base)
+            if "2421" in self.ids:
+                self.ids.add("2420")
             self.ingredients["3157"] = [i for i in self.ingredients.get("3157", []) if i != "2421"]
-        self.complete = {i for i in self.ids if catalog.static_item(i).get("category") == "complete_equipment"}
         self.has_boots = bool(self.ids & self.boots) or (enabled and "1343" in selected)
         self.full = len(self.complete) + bool(self.ids & self.boots) >= 6
         self.boots_only = len(self.complete) == 5 and "1001" in self.ids
         # Count known inventory slots only, excluding trinkets and quest IDs.
-        inventory = set(map(str, context.get("items", []))).intersection(self.meta)
+        inventory = [str(i) for i in context.get("items", []) if str(i) in self.meta]
         self.no_free_slot = len(inventory) >= 6
         self.opening = not inventory and (context.get("game_time") or 0) < 90
         # Prefer variety within similar families. The two quests explicitly
@@ -250,8 +254,11 @@ class _Shop:
                 self.families.append({"3068", "6664"})
             if "2141" not in selected:
                 self.families.append({"3074", "3748", "6698", "6631"})
+        if known_recipes:
             for rule in _rules()["objectives"]:
-                if rule.get("reward_name") in self.names and rule["augment_id"] in selected:
+                # The fused item can be observed even if the player never
+                # recorded the augment. Do not infer an augment selection.
+                if rule.get("reward_name") in self.names:
                     self.ids.update(rule["item_ids"])
         self.excluded = set().union(*(group for group in self.families if group & self.ids))
         self._quotes = {}
@@ -521,8 +528,6 @@ def recommend_items(catalog, context):
             shop.annotate(row)
             if row["component_hint"]:
                 row["reasons"].insert(0, row["component_hint"])
-            if row["cost_text"]:
-                row["reasons"].insert(0, row["cost_text"])
             row["reason"] = "；".join(row["reasons"])
             row["source"] = " + ".join(row["sources"])
             results.append(row)

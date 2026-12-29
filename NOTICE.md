@@ -6,7 +6,7 @@ HexAssistant（海斗助手）是独立维护的 Windows 桌面项目，使用�
 
 - 本项目代码按 [MIT](LICENSE) 发布。原作者的版权和许可声明见 [AramHex-MIT.txt](licenses/AramHex-MIT.txt)，转发源码或其重要部分时请保留这些声明。
 - [czgreat/aramhex](https://github.com/czgreat/aramhex/tree/85281b203e6122e14311ce0cd6ee25181c618c3f) 1.3.3，Copyright (c) 2026 czgreat。项目复用了其中的本地识别、统计、浮层及配套模块，位于 [app/lolhex](app/lolhex)。上游[第三方声明原文](licenses/AramHex-NOTICE.md)随附，其中的路径和安装包说明对应上游版本。
-- 与该快照相比，本项目调整了 `data/icons.py`、`data/public.py`、`recommend.py`、`vision/detector.py`，拆出了 `vision/card_geometry.py`。桌面界面、联动与出装规则、本地战绩和客户端适配集中在 [app/haidou](app/haidou)。
+- 与该快照相比，本项目调整了启动入口、配置、识别引擎、数据加载、推荐和窗口匹配，精简了 `ui/overlay.py`，拆出了 `vision/card_geometry.py`。桌面界面、联动与出装规则、本地战绩和客户端适配集中在 [app/haidou](app/haidou)。
 - 本项目使用上游公开源码，不含其官方发行包的私有认证模块。AramHex 没有为本项目提供官方背书。
 
 ## 海克斯大乱斗统计数据

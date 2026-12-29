@@ -6,7 +6,7 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -179,7 +179,7 @@ def test_picker_disappears_with_overlay_and_height_fits_scaled_window(hud, monke
     controller.data["selected"] = controller.data["augment_choices"]
     controller.data["evaluation"]["slots"] = controller.data["augment_choices"]
     monkeypatch.setattr(panel, "devicePixelRatioF", lambda: 1.75)
-    rect = win.Rect(-1024, 54, 1024, 600)
+    rect = QRect(-1720, 54, round(1024 / 1.75), round(600 / 1.75))
     panel.update_from(controller.snapshot())
     panel.place(rect, preview=True)
     app.processEvents()
@@ -188,11 +188,12 @@ def test_picker_disappears_with_overlay_and_height_fits_scaled_window(hud, monke
         if opening:
             panel.add_button.click()
         app.processEvents()
-        area, = drawn[overlay.DRAW_KEY]
-        assert rect.left <= area.left < area.right <= rect.right
-        assert rect.top <= area.top < area.bottom <= rect.bottom
+        area = (panel.picker if opening else panel).geometry()
+        assert rect.contains(area)
+        assert 0 < rect.right() - area.right() < 20
+        assert overlay.DRAW_KEY not in drawn
     view._hide()
-    assert not panel.picker.isVisible() and not drawn[overlay.DRAW_KEY]
+    assert not panel.picker.isVisible() and overlay.DRAW_KEY not in drawn
 
 
 def test_hero_selection_from_no_hero(hud):
@@ -208,7 +209,9 @@ def test_hero_selection_from_no_hero(hud):
 
 
 def test_preview_closes_and_picker_responds_to_mouse(hud):
-    app, _, panel, controller, drawn = hud
+    app, view, panel, controller, drawn = hud
+    live = [win.Rect(50, 40, 270, 520)]
+    drawn[overlay.DRAW_KEY] = live
     panel.add_button.click()
     app.processEvents()
     results = panel.picker.results
@@ -217,23 +220,25 @@ def test_preview_closes_and_picker_responds_to_mouse(hud):
     app.processEvents()
     assert controller.calls == [("add", "1318")]
     panel.close_preview.click()
-    assert not panel.isVisible() and not drawn[overlay.DRAW_KEY]
+    view.close()
+    assert not panel.isVisible() and drawn[overlay.DRAW_KEY] is live
 
 
 def test_drag_position_survives_periodic_layout_and_picker_close(hud):
     app, _, panel, _, drawn = hud
-    before, = drawn[overlay.DRAW_KEY]
+    before = panel.x()
     QTest.mousePress(panel.head, Qt.LeftButton, pos=QPoint(130, 12))
     QTest.mouseMove(panel.head, QPoint(50, 12))
     QTest.mouseRelease(panel.head, Qt.LeftButton)
     app.processEvents()
     panel.place(win.Rect(0, 0, 1440, 900), preview=True)
-    moved, = drawn[overlay.DRAW_KEY]
-    assert moved.left < before.left
+    moved = panel.x()
+    assert moved < before
     panel.add_button.click()
     panel.picker.close()
     app.processEvents()
-    assert panel.body.isVisible() and drawn[overlay.DRAW_KEY][0].left == moved.left
+    assert panel.body.isVisible() and panel.x() == moved
+    assert overlay.DRAW_KEY not in drawn
 
 
 def test_picker_is_the_only_keyboard_window_and_never_steals_focus_on_alt_tab(hud, monkeypatch):

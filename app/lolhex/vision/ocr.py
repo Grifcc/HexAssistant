@@ -49,8 +49,33 @@ THREADS = {
     "EngineConfig.onnxruntime.intra_op_num_threads": 1,
     "EngineConfig.onnxruntime.inter_op_num_threads": 1,
     "Rec.rec_batch_num": 1,
-    "Cls.cls_batch_num": 1,
+    "Global.use_cls": False,
 }
+
+
+def _make_engine():
+    # RapidOCR 3.9.2 creates all three ONNX sessions even with use_cls=False.
+    # Keep its config loader and inference pipeline, but only construct the
+    # two stages used for upright game text. No global library monkey-patching.
+    from rapidocr.main import CalRecBoxes, LoadImage, RapidOCR, TextDetector, TextRecognizer
+
+    class UprightOCR(RapidOCR):
+        def _initialize(self, cfg):
+            self.cfg = cfg
+            for key in ("text_score", "min_height", "width_height_ratio", "max_side_len",
+                        "min_side_len", "return_word_box", "return_single_char_box",
+                        "use_det", "use_cls", "use_rec"):
+                setattr(self, key, cfg.Global[key])
+            for stage in (cfg.Det, cfg.Rec):
+                stage.engine_cfg = cfg.EngineConfig[stage.engine_type.value]
+                stage.model_root_dir = cfg.Global.model_root_dir
+            cfg.Rec.font_path = cfg.Global.font_path
+            self.text_det = TextDetector(cfg.Det)
+            self.text_rec = TextRecognizer(cfg.Rec)
+            self.load_img = LoadImage()
+            self.cal_rec_boxes = CalRecBoxes()
+
+    return UprightOCR(params=dict(THREADS))
 
 
 @dataclass(frozen=True)
@@ -64,10 +89,8 @@ class OCR:
     _inst_lock = threading.Lock()
 
     def __init__(self):
-        from rapidocr import RapidOCR
         logging.getLogger("RapidOCR").setLevel(logging.ERROR)
-        params = dict(THREADS)
-        self._engine = RapidOCR(params=params)
+        self._engine = _make_engine()
         self._lock = threading.Lock()
         versions = []
         for package in ("rapidocr", "onnxruntime"):

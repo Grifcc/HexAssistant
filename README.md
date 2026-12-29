@@ -6,7 +6,7 @@
 
 面向《英雄联盟》海克斯大乱斗的 Windows 桌面助手。**选牌时看联动，买装备时看差价。** 局内浮窗在卡牌上方展示评级和推荐理由，出装建议会随你确认的强化、背包与金币更新。
 
-**Windows 10 / 11 x64**　·　**Python 3.13**　·　**v0.2.7**　·　[使用指南](docs/0.2.0试用说明.md)　·　[性能实测](docs/0.2.7性能测试.md)　·　[来源与许可](NOTICE.md)
+**Windows 10 / 11 x64**　·　**Python 3.13**　·　**v0.2.8**　·　[使用指南](docs/0.2.0试用说明.md)　·　[0.2.7 性能实测](docs/0.2.7性能测试.md)　·　[来源与许可](NOTICE.md)
 
 基于 [czgreat/aramhex](https://github.com/czgreat/aramhex) 的公开源码独立开发。代码采用 [MIT](LICENSE)，内置的 [AramHex 统计数据](https://github.com/czgreat/aramhex-data)采用 [CC BY-NC 4.0](licenses/AramHex-data-CC-BY-NC-4.0.txt)，仅限非商业使用。
 
@@ -74,7 +74,8 @@ py -3.13 -m venv .venv
 ## 数据与隐私
 
 - 启动后默认尝试连接本机客户端，屏幕识别需手动开启。连接使用本机只读接口，OCR 在本机完成。助手不注入游戏进程、不读取游戏内存、不自动操作游戏。
-- 源码版将历史、分数、日志和偏好保存在项目下的 `userdata/`。单文件版使用 `%LOCALAPPDATA%\HaidouAssistant\userdata`，可用环境变量 `HAIDOU_HOME` 指定其他目录。
+- 源码版将历史、分数、日志和偏好保存在项目下的 `userdata/`。单文件版和文件夹版默认使用 `%LOCALAPPDATA%\HaidouAssistant\userdata`。在 EXE 旁创建 `portable.flag` 可改用同目录下的 `userdata/`。环境变量 `HAIDOU_HOME` 优先于以上设置。
+- 升级不会自动迁移或删除旧版文件夹中的个人数据。分享程序前请排除 `userdata/`。常规观察不会保存选牌截图。
 - 提交问题时请附版本号、复现步骤和已脱敏的界面。请勿上传客户端 `lockfile`、启动参数、完整日志或玩家身份信息。导入示例见 [JSON 格式](docs/导入格式.md)。
 
 ## 测试与打包
@@ -88,7 +89,7 @@ py -3.13 -m venv .venv
 powershell -NoProfile -File .\tools\build.ps1 -OneFile
 ```
 
-当前版本输出为 `dist\HaidouAssistant-0.2.7.exe`。构建环境的完整版本记录见 [requirements-lock.txt](requirements-lock.txt)。单文件版每次启动都会临时解包。若需修改打包内容，可查看 [PyInstaller 配置](tools/haidou.spec)。
+当前版本输出为 `dist\HaidouAssistant-0.2.8.exe`。构建环境的完整版本记录见 [requirements-lock.txt](requirements-lock.txt)。单文件版每次启动都会临时解包。若需修改打包内容，可查看 [PyInstaller 配置](tools/haidou.spec)。
 
 ## 致谢与许可
 

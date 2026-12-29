@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import threading
 from pathlib import Path
 
-from lolhex.data.public import PublicStore
+from lolhex.data.public import PublicStore, _patch_tuple
 from lolhex.data.store import DataStore
 from lolhex.config import atomic_write_text
 
@@ -22,7 +23,9 @@ class PersonalStore(PublicStore):
         if path.exists():
             try:
                 value = json.loads(path.read_text(encoding="utf-8"))
-                if all(isinstance(value.get(k), dict) and value[k] for k in ("heroes", "items", "augments")):
+                if (isinstance(value, dict)
+                        and all(isinstance(value.get(k), dict) and value[k] for k in ("heroes", "items", "augments"))
+                        and _patch_tuple(value.get("patch")) >= _patch_tuple(DataStore.static.fget(self).get("patch"))):
                     self._personal_static = value
             except (OSError, ValueError):
                 pass
@@ -59,18 +62,32 @@ class PersonalStore(PublicStore):
         return result[:3] or None
 
     def refresh_static(self):
-        if self.hold():
-            return "对局中保持静态资料版本，请赛后更新"
-        scratch = DataStore(self.root / "static-staging", managed=False)
-        scratch._refresh_static()
-        value = copy.deepcopy(scratch.static)
-        with self.activation_guard():
+        staging = self.root / "static-staging"
+        try:
             if self.hold():
-                return "已获取资料；对局开始，暂不切换，请赛后重试"
-            atomic_write_text(self.root / "personal-static.json", json.dumps(value, ensure_ascii=False))
-            self._personal_static = value
-            self._heroes.clear()
-        return "静态名称、描述与装备资料已更新"
+                return "对局中保持静态资料版本，请赛后更新"
+            scratch = DataStore(staging, managed=False)
+            scratch._refresh_static()
+            value = copy.deepcopy(scratch.static)
+            with self.activation_guard():
+                if self.hold():
+                    return "已获取资料；对局开始，暂不切换，请赛后重试"
+                patch = _patch_tuple(value.get("patch"))
+                if not patch:
+                    return "无法识别静态资料版本，已保留当前静态资料"
+                data_patch = _patch_tuple(self.dataset.patch) if self.dataset else None
+                if data_patch is not None and patch != data_patch:
+                    relation = "高于" if patch > data_patch else "低于"
+                    return (f"静态资料版本 {value['patch']} {relation}统计版本 {self.dataset.patch}，"
+                            f"已保留当前静态资料 {self.static.get('patch') or '未知'}")
+                if patch < _patch_tuple(DataStore.static.fget(self).get("patch")):
+                    return "静态资料版本低于内置版本，已保留当前静态资料"
+                atomic_write_text(self.root / "personal-static.json", json.dumps(value, ensure_ascii=False))
+                self._personal_static = value
+                self._heroes.clear()
+            return "静态名称、描述与装备资料已更新"
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 class Catalog:

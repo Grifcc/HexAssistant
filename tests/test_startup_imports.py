@@ -5,6 +5,17 @@ import subprocess
 import sys
 
 
+def test_retired_overlay_entry_uses_the_guarded_desktop(monkeypatch):
+    from haidou import __main__ as desktop
+    from lolhex import __main__ as legacy
+
+    calls = []
+    monkeypatch.setattr(desktop, "main", calls.append)
+    legacy.main([])
+    legacy.main(["--minimized"])
+    assert calls == [[], ["--minimized"]]
+
+
 def test_idle_window_and_demonstration_defer_vision_stack(tmp_path):
     # Other tests load OCR and NumPy at collection time. Only a new process
     # can tell whether an ordinary launch requires those modules.
@@ -26,7 +37,9 @@ overlay = GameOverlay(controller)
 window.show()
 window.demo_button.click()
 app.processEvents()
-loaded = {"cv2", "numpy", "rapidocr", "onnxruntime", "lolhex.vision.ocr"}.intersection(sys.modules)
+loaded = {"cv2", "numpy", "rapidocr", "onnxruntime", "lolhex.vision.ocr", "lolhex.ui.mainwindow",
+          "lolhex.ui.autoshot", "lolhex.ui.hotkey", "lolhex.ui.single_instance", "lolhex.ui.buildview",
+          "lolhex.ui.herosearch", "lolhex.ui.data_status", "lolhex.patch", "lolhex.crashlog"}.intersection(sys.modules)
 overlay.close()
 window.close()
 controller.close()

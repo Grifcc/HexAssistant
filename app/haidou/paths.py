@@ -12,9 +12,8 @@ def user_home() -> Path:
     override = os.environ.get("HAIDOU_HOME")
     if override:
         home = Path(override)
-    elif getattr(sys, "frozen", False) and Path(sys._MEIPASS).resolve() != project_root() / "_internal":
-        # One-file builds unpack to a fresh temporary directory on every run.
-        # Keep the EXE movable and allow it to run from a read-only folder.
+    elif getattr(sys, "frozen", False) and not (project_root() / "portable.flag").exists():
+        # Keep private data out of both single-file and folder distributions.
         local = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
         home = Path(local) / "HaidouAssistant" / "userdata"
     else:

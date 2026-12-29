@@ -8,12 +8,7 @@ from lolhex.config import Settings
 
 class PersonalEngine(Engine):
     def __init__(self, catalog, session, home):
-        settings = Settings.load()
-        settings.send_usage = False
-        settings.check_updates = False
-        settings.check_data_updates = False
-        settings.debug_mode = False
-        settings.overlay_on_demand = True
+        settings = Settings(send_usage=False, check_data_updates=False, debug_mode=False, overlay_on_demand=True)
         self.catalog = catalog
         self.session = session
         self.observing = False
@@ -41,6 +36,10 @@ class PersonalEngine(Engine):
     def stop(self):
         self.observing = False
         super().stop()
+
+    def _save_offer_shot(self, rect):
+        if self.settings.debug_mode:
+            super()._save_offer_shot(rect)
 
     def clear_offer(self):
         with self._lock:

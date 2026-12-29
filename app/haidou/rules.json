@@ -17,6 +17,7 @@
   ],
   "objectives": [
     {"augment_id": "1152", "augment_name": "钢化你心", "kind": "quest", "item_ids": ["3084"], "reason": "先持有心之钢，再完成任务层数"},
+    {"augment_id": "1156", "augment_name": "沃格勒特的巫师帽", "kind": "quest", "item_ids": ["3089", "3157"], "reward_name": "沃格勒特的巫师帽", "reason": "任务要求同时持有灭世者的死亡之帽与中娅沙漏"},
     {"augment_id": "1361", "augment_name": "艾卡西亚的陷落", "kind": "quest", "item_ids": ["3068", "6664"], "reward_name": "虚空献祭", "reason": "任务要求同时集齐日炎圣盾和璀璨回响"},
     {"augment_id": "2141", "augment_name": "终极九头蛇", "kind": "quest", "item_ids": ["3074", "3748", "6698"], "reward_name": "终极九头蛇", "reason": "任务要求集齐贪欲、巨型和亵渎九头蛇"},
     {"augment_id": "1996", "augment_name": "升级：耀光", "kind": "upgrade", "item_ids": ["3078", "3100", "3508", "6662", "2510"], "exclusive_group": "spellblade", "reason": "在耀光的合成路线中，优先考虑本英雄常见的咒刃成装"},

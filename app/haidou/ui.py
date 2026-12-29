@@ -43,6 +43,7 @@ QMainWindow#haidouMain QLabel#brand { font-size: 21px; font-weight: 700; letter-
 QMainWindow#haidouMain QLabel#score { font-size: 29px; font-weight: 700; color: #63e5ce; }
 QMainWindow#haidouMain QLabel#eyebrow { font-size: 11px; color: #63e5ce; letter-spacing: 2px; }
 QMainWindow#haidouMain QLabel#banner { background: #142c34; color: #a9e8dc; border: 1px solid #24514f; border-radius: 8px; padding: 10px 14px; }
+QMainWindow#haidouMain QLabel#ruleNotice { color: #f4cb78; }
 QMainWindow#haidouMain QLabel#toast { background: #13243b; color: #c0dbf8; border-top: 1px solid #253b58; padding: 9px 18px; }
 QMainWindow#haidouMain QListWidget#navigation { background: transparent; border: none; outline: none; }
 QMainWindow#haidouMain QListWidget#navigation::item { height: 46px; border-radius: 8px; padding-left: 16px; margin: 4px 10px; color: #9daec5; }
@@ -218,8 +219,8 @@ class DataTable(QTableWidget):
                 item = SortItem(shown, value if isinstance(value, (int, float)) else shown)
                 item.setData(Qt.ItemDataRole.UserRole, key)
                 item.setData(Qt.ItemDataRole.UserRole + 1, row)
-                if len(shown) > 38:
-                    item.setToolTip(shown)
+                if shown and shown != "—":
+                    item.setToolTip(str(value) if field == "source" and value else shown)
                 self.setItem(r, c, item)
         self.setSortingEnabled(sorting)
         if selected_key is not None:
@@ -464,10 +465,13 @@ class MainWindow(QMainWindow):
         self.band_combo.currentIndexChanged.connect(lambda _: self._set_band())
         row.addWidget(self.band_combo)
         row.addWidget(_button("预览浮窗", self._preview_overlay))
-        row.addWidget(_button("新的一局", lambda: self._invoke("reset_session")))
+        row.addWidget(_button("新的一局", self._reset_session))
         top_layout.addLayout(row)
         self.session_label = _label("手动模式 · 可先选择英雄和候选海克斯", muted=True)
         top_layout.addWidget(self.session_label)
+        self.rule_notice = _label(name="ruleNotice", wrap=True)
+        self.rule_notice.hide()
+        top_layout.addWidget(self.rule_notice)
         self.next_item = _label(name="banner", wrap=True)
         top_layout.addWidget(self.next_item)
         layout.addWidget(top)
@@ -696,6 +700,7 @@ class MainWindow(QMainWindow):
         self.stats_note = _label("统计来自已采集样本，不代表全服实时全量。可点击表头排序。", name="banner", wrap=True)
         layout.addWidget(self.stats_note)
         self.stats_table = DataTable(["名称", "ID", "胜率", "样本", "口径 / 说明"])
+        self.stats_table.sortByColumn(2, Qt.SortOrder.DescendingOrder)
         for col, width in enumerate([225, 85, 110, 150, 350]):
             self.stats_table.setColumnWidth(col, width)
         layout.addWidget(self.stats_table, 1)
@@ -787,8 +792,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(connection)
         observation, ol = _card("局内识别与浮窗", "游戏设置为无边框或窗口模式。开始观察会识别候选，并在对局中独立尝试同步装备与金币，无需等待上方客户端连接成功。已选海克斯仍需确认。")
         controls = QHBoxLayout()
-        self.start_button = _button("开始观察", lambda: self._invoke("start_observation"), primary=True)
-        self.start_button.pressed.connect(self._close_preview)
+        self.start_button = _button("开始观察", self._start_observation, primary=True)
         self.stop_button = _button("停止观察", lambda: self._invoke("stop_observation"))
         controls.addWidget(self.start_button)
         controls.addWidget(self.stop_button)
@@ -834,19 +838,17 @@ class MainWindow(QMainWindow):
     def _preview_overlay(self):
         from .preview import Preview
         from .overlay import EquipmentPanel
-        from lolhex.vision.window import Rect
         self._close_preview()
         if self._last_snapshot.get("connection", {}).get("ocr") not in ("未启动", "已停止", None):
             self.show_message("请先停止屏幕观察，再预览浮窗。")
             return
         preview = Preview(self.controller, self.card_count.currentData())
         self._preview = EquipmentPanel(preview)
-        self._preview.update_from(preview.snapshot())
-        frame = self.frameGeometry()
-        dpr = self.devicePixelRatioF()
-        self._preview.place(Rect(*(round(v * dpr) for v in
-                              (frame.x(), frame.y(), frame.width(), frame.height()))), preview=True)
-        self.show_message("浮窗预览使用模拟的 1,400 金。直接点选一张海克斯，预览操作不会写入本局。")
+        snapshot = preview.snapshot()
+        self._preview.update_from(snapshot)
+        self._preview.place(self.geometry(), preview=True)
+        gold = _number(snapshot["context"]["gold"])
+        self.show_message(f"浮窗预览 · {gold} 金。直接点选一张海克斯，预览操作不会写入本局。")
 
     def _close_preview(self):
         if self._preview is not None:
@@ -958,11 +960,27 @@ class MainWindow(QMainWindow):
     def show_message(self, text: str):
         self.toast.setText(str(text))
 
+    def _resume_offer_sync(self):
+        # Controller operations can emit changed synchronously, even for the
+        # same slots. Drop the local draft before invoking them.
+        self._offers_dirty = False
+        self._last_offer = None
+
+    def _reset_session(self):
+        self._resume_offer_sync()
+        self._invoke("reset_session")
+
+    def _start_observation(self):
+        self._close_preview()
+        self._resume_offer_sync()
+        self._invoke("start_observation")
+
     def _hero_changed(self, *_):
         if self._refreshing:
             return
         hid = _key(self.hero_combo)
         if hid:
+            self._resume_offer_sync()
             self._invoke("set_hero", hid)
         else:
             self.show_message("请从下拉结果中选择一个英雄。")
@@ -992,7 +1010,7 @@ class MainWindow(QMainWindow):
         if not any(ids):
             self.show_message("请至少选择一个海克斯候选。")
             return
-        self._offers_dirty = False
+        self._resume_offer_sync()
         self._invoke("set_offer", ids)
         self.refresh()
 
@@ -1044,7 +1062,7 @@ class MainWindow(QMainWindow):
     def _choose_image(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择游戏截图", "", "图片 (*.png *.jpg *.jpeg *.bmp)")
         if path:
-            self._offers_dirty = False
+            self._resume_offer_sync()
             self._invoke("scan_image", path)
 
     def _choose_lockfile(self):
@@ -1177,6 +1195,9 @@ class MainWindow(QMainWindow):
                 self.selected_layout.addWidget(chip)
             self.selected_layout.addStretch()
         evaluation = snap.get("evaluation") or {}
+        coverage = evaluation.get("rule_coverage") or {}
+        self.rule_notice.setText(coverage.get("note") or "")
+        self.rule_notice.setVisible(coverage.get("enabled", True) is False)
         slots = evaluation.get("slots") or []
         chosen = group.get("choice") if not self._offers_dirty else None
         if not self._offers_dirty:
@@ -1226,7 +1247,25 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _source_label(value):
-        return {"observed": "统计", "stats": "统计", "rule": "机制规则", "fallback": "基础参考", "build": "出装路线", "destiny": "命运参考"}.get(str(value), str(value or "—"))
+        labels = {"observed": "统计", "stats": "统计", "rule": "机制规则", "fallback": "基础参考",
+                  "build": "核心路线", "destiny": "命运参考", "三件套统计": "核心路线",
+                  "机制规则": "机制规则", "单件装备统计": "单件统计", "鞋类持有统计": "鞋类统计",
+                  "命运之武器条件统计": "命运参考", "命运之武器资料建议": "命运参考"}
+        sources = []
+        for part in str(value or "—").split("+"):
+            part = part.strip()
+            name = part.split(" · ")[0].split("（")[0]
+            label = labels.get(name, part)
+            if label not in sources:
+                sources.append(label)
+        if len(sources) == 1:
+            return sources[0]
+        short = {"机制规则": "规则", "核心路线": "路线", "命运参考": "命运",
+                 "单件统计": "统计", "鞋类统计": "统计"}
+        # Statistics are normally collected first, even when the stronger
+        # recommendation comes from a route or an explicit mechanic.
+        compact = dict.fromkeys(short.get(s, s) for s in sources)
+        return "+".join(sorted(compact, key=lambda s: s == "统计"))
 
     def _refresh_active_page(self):
         index = self.pages.currentIndex()

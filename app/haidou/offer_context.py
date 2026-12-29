@@ -8,6 +8,11 @@ from collections import Counter
 from .match_data import hidden, stable_id
 
 
+# The snapshot classifies these finished items as "other".
+STACKED_TEAR = {"3040": "3003", "3042": "3004", "3121": "3119", "2530": "2526"}
+FUSED_REWARDS = {"223069", "226668", "228002", "994403"}
+
+
 # These rewards grow through repeated hits, takedowns, or quest progress.
 _GROWTH = {
     "1068": ("循环往复", "命中叠急速"),
@@ -56,6 +61,10 @@ _FIELD = {
 }
 
 
+def is_finished_item(iid, meta):
+    return meta.get("category") == "complete_equipment" or iid in STACKED_TEAR or iid in FUSED_REWARDS
+
+
 def _inventory(catalog, items):
     ids, tags = set(), Counter()
     for item in items or ():
@@ -63,10 +72,13 @@ def _inventory(catalog, items):
         if iid in ids:
             continue
         meta = catalog.static_item(iid)
-        # Fully stacked tear upgrades are listed as 'other' by this snapshot.
-        if meta.get("category") == "complete_equipment" or iid in {"3040", "3042", "3121"}:
+        if is_finished_item(iid, meta):
             ids.add(iid)
-            tags.update(set(meta.get("tags") or ()))
+            types = meta.get("tags") or meta.get("types")
+            if not types and iid in STACKED_TEAR:
+                base = catalog.static_item(STACKED_TEAR[iid])
+                types = base.get("tags") or base.get("types")
+            tags.update(set(types or ()))
     return ids, tags
 
 

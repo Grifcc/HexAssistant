@@ -61,16 +61,18 @@ def test_preview_has_four_items_and_confirm_only_records_context(overlay):
     assert "测试装备3" in panel.equipment[3].text()
     assert not panel.windowFlags() & Qt.WindowType.WindowTransparentForInput
     assert panel.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
-    assert drawn[DRAW_KEY]
+    assert DRAW_KEY not in drawn
     panel.offer_buttons[0].click()
     assert controller.calls == [("confirm_augment", "10")]
     assert panel.offer_buttons[0].text() == "已记录：测试强化"
     assert not panel.offer_buttons[0].isEnabled()
 
 
-def test_collapse_reduces_capture_exclusion_and_close_clears_it(overlay):
-    view, _, drawn = overlay
-    panel = view.preview(win.Rect(0, 0, 1280, 850))
+def test_live_collapse_reduces_capture_exclusion_and_close_clears_it(overlay):
+    view, controller, drawn = overlay
+    panel = view.panel
+    panel.update_from(controller.snapshot())
+    panel.place(win.Rect(0, 0, 1280, 850))
     before = drawn[DRAW_KEY][0]
     panel.toggle_button.click()
     after = drawn[DRAW_KEY][0]
