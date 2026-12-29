@@ -6,7 +6,7 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, Signal
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -14,8 +14,11 @@ from haidou import overlay
 from lolhex.vision import window as win
 
 
-class FixtureController:
+class FixtureController(QObject):
+    history_cleared = Signal()
+
     def __init__(self):
+        super().__init__()
         self.calls = []
         self.engine = SimpleNamespace(observing=False, icons=None, snapshot=lambda: {"phase": "ingame"})
         self.data = {
@@ -148,7 +151,7 @@ def test_opponents_hide_unavailable_statistics_and_query_only_the_clicked_player
         {"champion": "安妮", "queryable": False},
         {"name": "测试", "key": "public", "queryable": True, "games": 0, "kda": 0, "win_rate": 0},
         {"name": "其他", "key": "other", "queryable": True, "games": 5,
-         "wins": 2, "losses": 3, "win_rate": .4, "kda": 3.1},
+         "wins": 2, "losses": 3, "win_rate": .4, "kda": 3.1, "status": "已同步"},
     ]
     panel.update_from(controller.snapshot())
     app.processEvents()
@@ -156,13 +159,13 @@ def test_opponents_hide_unavailable_statistics_and_query_only_the_clicked_player
     assert not hidden.query.isEnabled() and "未公开" in hidden.detail.text()
     assert "KDA" not in empty.detail.text() and "%" not in empty.detail.text()
     assert "40.0%" in known.detail.text() and "3.1" in known.detail.text()
-    assert known.status.text() == "本地记录"
+    assert known.status.text() == "已同步"
     known.expand.click()
     assert "2/5/4" in known.history.text() and "—   李青" in known.history.text()
     for state in ("排队中", "查询中", "查询失败"):
-        controller.data["opponents"][2].update(status=state, queryable=state == "查询失败")
+        controller.data["opponents"][2].update(status=state, queryable=state == "查询失败", games=None)
         panel.update_from(controller.snapshot())
-        assert state in known.status.text() and "本地记录" in known.status.text()
+        assert known.detail.text() == state and not known.history.text()
         assert known.query.isEnabled() == (state == "查询失败")
     controller.data["opponents"][2].update(key="new")
     panel.update_from(controller.snapshot())
@@ -171,6 +174,22 @@ def test_opponents_hide_unavailable_statistics_and_query_only_the_clicked_player
     empty.query.click()
     assert controller.calls == [("opponent", "public")]
     assert panel.opponents.isVisible() and panel.add_button.isVisible()
+
+
+def test_hidden_panel_immediately_drops_opponent_labels_tooltips_and_snapshot(hud):
+    _, view, panel, controller, _ = hud
+    panel.opponent_tab.click()
+    controller.data["opponents"] = [
+        {"name": "其他#TAG", "key": "other", "queryable": True, "games": 2, "status": "已同步"}]
+    panel.update_from(controller.snapshot())
+    row = panel.opponent_rows[0]
+    row.expand.click()
+    assert row.history.text() and "其他#TAG" in row.title.toolTip()
+    view._hide()
+    controller.history_cleared.emit()
+    assert not row.key and not panel._signature and not panel._snapshot.get("opponents")
+    for label in (row.title, row.detail, row.status, row.history):
+        assert not label.text() and not label.toolTip()
 
 
 def test_picker_disappears_with_overlay_and_height_fits_scaled_window(hud, monkeypatch):

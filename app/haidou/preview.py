@@ -1,6 +1,5 @@
 """Isolated, interactive practice state for the actual equipment overlay."""
 from .context import SessionStore
-from .opponents import OpponentHistory
 from .recommendation import evaluate_offer, recommend_items
 
 
@@ -31,14 +30,7 @@ class Preview:
                 slots.extend(row["id"] for row in self.catalog.augment_choices()
                              if row["id"] not in confirmed and row["id"] not in samples)
         self.session.set_offer(slots[:count])
-        self._records = OpponentHistory(controller)
         self._opponents = []
-        if controller._connected and controller.account.get("id"):
-            recent = controller.repo.player_summary(controller.account, limit=1)["matches"]
-            if recent:
-                self._records.select_match(recent[0]["key"])
-                self._opponents = [{**row, "queryable": False, "status": "本地记录"}
-                                   for row in self._records.rows("saved")]
 
     def snapshot(self):
         state = self.session.snapshot()
@@ -51,9 +43,6 @@ class Preview:
                     "equipment": recommend_items(self.catalog, state),
                     "opponents": self._opponents, "preview": True,
                     "hotkeys_enabled": self.hotkeys_enabled}
-
-    def opponent_matches(self, key):
-        return self._records.matches(key)
 
     def confirm_augment(self, aid, offer_id=None, index=None):
         self.session.confirm_augment(aid, offer_id=offer_id, index=index)

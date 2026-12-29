@@ -72,7 +72,7 @@ def test_linked_preview_isolated_from_real_game_and_network(ui):
 
 def test_preview_changes_gear_without_writing_live_picks_or_querying_players(ui):
     c, w, jobs = ui
-    c.repo.upsert_match(match())
+    c.repo.set_matches([match()])
     saved = c.session.snapshot()
     w._preview_overlay()
     panel = w._preview
@@ -80,11 +80,9 @@ def test_preview_changes_gear_without_writing_live_picks_or_querying_players(ui)
     panel.offer_buttons[2].click()
     assert panel.controller.snapshot()["equipment"][0]["id"] == "3157"
     panel.opponent_tab.click()
-    assert "最近一局" in panel.opponent_help.text()
-    assert len(panel.opponent_rows) == 2
-    assert panel.opponent_rows[0].query.isHidden()
-    panel.opponent_rows[0].expand.click()
-    assert "0/0/0" in panel.opponent_rows[0].history.text()
+    assert panel.opponent_help.text() == "预览模式不读取或缓存对手历史战绩"
+    assert not panel.opponent_rows and not panel.controller.snapshot()["opponents"]
+    c.lcu.recent_matches.assert_not_called()
     w._close_preview()
     assert c.session.snapshot() == saved and not jobs
 
@@ -156,7 +154,7 @@ def test_start_auto_query_only_when_observing_and_one_at_a_time(ui):
 
 def test_saved_player_and_obsolete_query_are_isolated(ui):
     c, w, jobs = ui
-    c.repo.upsert_match(match())
+    c.repo.set_matches([match()])
     w.navigation.setCurrentRow(1)
     assert w.history_tabs[2].isEnabled()
     w.history_tabs[2].click()
@@ -168,21 +166,20 @@ def test_saved_player_and_obsolete_query_are_isolated(ui):
     assert not c.snapshot()["account"]
     assert w.history_mode == 0
     assert not c.opponent_history.saved
-    assert c.repo.get_match("125").get("queried_player_id") == "mine"
+    assert not c.repo.get_match("125")
+    assert not w.history_table.rowCount() and not w.history_details._players
+    assert not w.rival_table.rowCount()
 
 
-def test_account_scoping_and_imported_records(ui):
+def test_current_batch_respects_region_and_signed_in_perspective(ui):
     c, w, jobs = ui
-    c.repo.upsert_match(match())
-    c.repo.upsert_match(normalize_match({"id": "foreign", "region": "another", "self_player_id": "mine",
-                                         "participants": ROSTER}))
+    c.repo.set_matches([match(), {"id": "foreign", "region": "another", "self_player_id": "mine",
+                                 "participants": ROSTER}])
     w.navigation.setCurrentRow(1)
-    assert w.history_table.rowCount() == 1
-    w.all_local.click()
     assert w.history_table.rowCount() == 2
     assert not c.saved_opponents("foreign")
-    c.account = {**ME, "id": "op2"}
-    assert [p["name"] for p in c.saved_opponents("125")] == [ME["name"]]
+    assert [p["name"] for p in c.saved_opponents("125")] == [p["name"] for p in ROSTER[1:]]
+    assert not jobs
 
 
 def test_sidebar_switch_closes_preview_without_starting_in_background(ui, monkeypatch):
@@ -228,6 +225,7 @@ def test_lobby_revalidates_login_and_level(phase, monkeypatch):
 def test_switch_login_resets_session_and_reconnects(ui, monkeypatch):
     c, w, jobs = ui
     assert w.account_name.toolTip() == ME["name"] and "99" in w.account_meta.text()
+    c.repo.set_matches([match()])
     c.confirm_augment("1030")
     assert c.session.snapshot()["confirmed_augments"] == ["1030"]
     old = c.lcu
@@ -239,6 +237,7 @@ def test_switch_login_resets_session_and_reconnects(ui, monkeypatch):
     c._poll_clients()
     jobs.pop(0)()
     old.close.assert_called_once()
+    assert not c.repo.list_matches()
     jobs.pop(0)()
     assert c.lcu is new and c.account["id"] == "second"
     assert not c.session.snapshot()["confirmed_augments"]
@@ -248,15 +247,17 @@ def test_switch_login_resets_session_and_reconnects(ui, monkeypatch):
 @pytest.mark.parametrize("change", [{"id": "second"}, {"region": "EUW"}])
 def test_account_change_restores_name_mask_and_leaves_saved_opponents(ui, change):
     c, w, _ = ui
-    c.repo.upsert_match(match())
+    c.repo.set_matches([match()])
     w.hide_player_name.click()
     w.navigation.setCurrentRow(1)
     w.history_tabs[2].click()
     c.changed.emit()
     assert not w.hide_player_name.isChecked() and w.history_mode == 2
-    c.account.update(change)
+    updated = {**c.account, **change}
+    c._update_lcu_status({"identity": updated, "region": updated["region"]}, None)
     c.changed.emit()
     assert w.hide_player_name.isChecked() and w.history_mode == 0
+    assert not c.repo.list_matches() and not c.opponent_history.saved
 
 
 @pytest.fixture

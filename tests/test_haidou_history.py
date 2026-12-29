@@ -1,8 +1,6 @@
-import json
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import pytest
-from haidou.history import HistoryError, Repository, normalize_match
+from haidou.history import HistoryError, Repository, normalize_match, opponent_summary, unpack_matches
 
 
 def player(pid, team="100", name="同名", **extra):
@@ -16,10 +14,8 @@ def match(mid="42", region="NA", players=None, days=0):
 
 
 @pytest.fixture
-def repo(tmp_path):
-    r = Repository(tmp_path / "history.db")
-    yield r
-    r.close()
+def repo():
+    return Repository()
 
 
 def test_lcu_identity_stats_and_millisecond_timestamp():
@@ -76,40 +72,36 @@ def test_anonymous_participants_do_not_become_stable_by_name():
     assert not normalize_match(m)["participants"][0]["identity_stable"]
 
 
-def test_upsert_dedup_region_and_query_identity(repo):
+def test_batch_dedup_region_and_query_identity(repo):
     m = match()
-    assert repo.upsert_match(m)
-    assert not repo.upsert_match(m)
-    assert repo.upsert_match({**m, "region": "EUW"})
+    repo.set_matches([m, normalize_match(m), {**m, "region": "EUW"}])
     assert len(repo.list_matches()) == 2
     assert repo.get_match("42") == {}
-    row = repo.list_matches("b")[0]
+    row = repo.list_matches(filter_text="b")[0]
     assert repo.get_match(row["id"])["id"] == "42"
     assert row["kda"] == "4/2/9"
-    assert not repo.list_matches("' OR 1=1 --")
+    assert not repo.list_matches("未知玩家")
     updated = {**m, "participants": [player("a", name="改名"), player("b")]}
-    assert repo.upsert_match(updated)
-    assert len(repo.list_matches()) == 2
+    repo.set_matches([updated])
+    assert len(repo.list_matches()) == 1
     assert repo.list_matches("改名")[0]["region"] == "NA"
+    assert repo.get_match("42")["region"] == "NA"
 
 
-def test_import_validation_before_writing(repo, tmp_path):
-    file = tmp_path / "import.json"
-    file.write_text(json.dumps({"matches": [match("1"), {"id": "bad"}]}), encoding="utf-8")
+def test_invalid_client_response_never_publishes_partial_batch(repo):
     with pytest.raises(HistoryError):
-        repo.import_file(file)
+        repo.set_matches(unpack_matches({"matches": [match("1"), {"id": "bad"}]}))
     assert repo.list_matches() == []
-    file.write_text(json.dumps({"games": {"games": [match("1"), match("2")]}}), encoding="utf-8")
-    assert repo.import_file(file) == {"imported": 2, "skipped": 0}
-    assert repo.import_file(file) == {"imported": 0, "skipped": 2}
+    repo.set_matches(unpack_matches({"games": {"games": [match("1", days=1), match("2")]}}))
+    assert [row["match_id"] for row in repo.list_matches()] == ["2", "1"]
+    repo.set_matches([])
+    assert repo.list_matches() == []
 
 
 def test_same_team_evidence_is_recent_region_scoped_and_not_transitive(repo):
-    for i in range(3):
-        repo.upsert_match(match(str(i), players=[player("a"), player("b"), player("c", "200")]))
-    repo.upsert_match(match("foreign", "EUW"))
-    repo.upsert_match(match("old", days=60))
-    repo.upsert_match(match("bc", players=[player("b"), player("c")]))
+    recent = [match(str(i), players=[player("a"), player("b"), player("c", "200")]) for i in range(3)]
+    repo.set_matches([*recent, match("foreign", "EUW"), match("old", days=60),
+                      match("bc", players=[player("b"), player("c")])])
     pairs = repo.premade_pairs(min_games=3)
     assert len(pairs) == 1
     assert pairs[0]["ids"] == ["a", "b"]
@@ -120,17 +112,32 @@ def test_same_team_evidence_is_recent_region_scoped_and_not_transitive(repo):
     assert repo.premade_pairs(players=[]) == []
     assert repo.premade_pairs(players=[{"id": "a", "team": "100"}, {"id": "b", "team": "200"}]) == []
     assert repo.premade_pairs(players=[{"id": "a", "region": "EUW"}, {"id": "b", "region": "EUW"}]) == []
+    repo.set_matches([match("new")])
+    assert not repo.premade_pairs(min_games=3)
 
 
 def test_unknown_identity_or_team_is_not_premade_evidence(repo):
-    repo.upsert_match(match("anon", players=[{"name": "A", "team": 100}, {"name": "B", "team": 100}]))
-    repo.upsert_match(match("team0", players=[player("a", "0"), player("b", "0")]))
+    repo.set_matches([match("anon", players=[{"name": "A", "team": 100}, {"name": "B", "team": 100}]),
+                      match("team0", players=[player("a", "0"), player("b", "0")])])
     assert repo.premade_pairs(min_games=1) == []
 
 
-def test_background_writes_and_main_thread_reads(repo):
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        futures = [executor.submit(repo.upsert_match, match(str(i))) for i in range(12)]
-        repo.list_matches()
-        assert all(f.result() for f in futures)
-    assert len(repo.list_matches()) == 12
+def test_queries_are_isolated_from_mutable_detail_views(repo):
+    raw = match()
+    repo.set_matches([raw])
+    raw["participants"].clear()
+    repo.list_matches()[0]["participants"].clear()
+    repo.get_match("42")["participants"].clear()
+    assert len(repo.get_match("42")["participants"]) == 2
+    repo.clear()
+    assert repo.list_matches() == [] and repo.get_match("42") == {}
+
+
+def test_opponent_without_explicit_query_marker_requires_a_known_public_id():
+    batch = [match(players=[player("a"), player("b", name="同名#NA", win=None)])]
+    stats = opponent_summary(batch, {"id": "b", "region": "na"})
+    assert stats["games"] == 1 and stats["kda"] == 6.5
+    assert stats["matches"][0]["player_id"] == "b"
+    assert not stats["wins"] and not stats["losses"] and stats["win_rate"] is None
+    assert not opponent_summary(batch, {"id": "b", "isHidden": True})["games"]
+    assert not opponent_summary(batch, {"name": "同名#NA"})["games"]

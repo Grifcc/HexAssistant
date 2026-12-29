@@ -41,7 +41,7 @@ def test_connected_account_opens_settings_without_score_storage(tmp_path, monkey
 
 def test_removed_references_absent_from_app_and_current_docs():
     root = Path(__file__).resolve().parents[1]
-    files = [root / "README.md", root / "docs/0.2.0试用说明.md", root / "docs/导入格式.md"]
+    files = [root / "README.md", root / "docs/0.2.0试用说明.md"]
     files.extend(p for p in (root / "app/haidou").rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     for path in files:
         data = path.read_bytes().lower()

@@ -1,4 +1,4 @@
-"""Local archive, populated only when its history tab is active."""
+"""Statistics for the current live query, populated when its tab is active."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
@@ -24,8 +24,8 @@ class PersonalArchive(QWidget):
         line = QHBoxLayout()
         self.scope = _label(name="connected", wrap=True)
         line.addWidget(self.scope, 1)
-        self.all_local = QCheckBox("全部本地记录（含其他账号和队列）")
-        line.addWidget(self.all_local)
+        self.all_queues = QCheckBox("包含全部模式队列")
+        line.addWidget(self.all_queues)
         head.addLayout(line)
         self.summary = _label(name="score", wrap=True)
         head.addWidget(self.summary)
@@ -35,8 +35,8 @@ class PersonalArchive(QWidget):
         columns = QHBoxLayout()
         columns.setSpacing(14)
         layout.addLayout(columns, 1)
-        self.hero_title = _label(name="sectionTitle")
-        self.augment_title = _label(name="sectionTitle")
+        self.hero_title = _label("近期常用英雄表现", name="sectionTitle")
+        self.augment_title = _label("近期常用海克斯表现", name="sectionTitle")
         self.hero_table = DataTable(["英雄", "场次", "胜 / 负", "胜率", "KDA"])
         self.hero_table.setIconSize(QSize(26, 26))
         self.augment_table = DataTable(["稀有度", "海克斯", "选取场次", "胜率"])
@@ -56,20 +56,23 @@ class PersonalArchive(QWidget):
                     table.horizontalHeader().setSectionResizeMode(i, QHeaderView.Stretch)
             table.sortByColumn(count_col, Qt.DescendingOrder)
 
+    def clear(self):
+        self._signature = None
+        self.summary.clear()
+        self.note.clear()
+        self.hero_table.clear_rows()
+        self.augment_table.clear_rows()
+
     def refresh(self, snapshot, load):
-        account = snapshot.get("account") or {}
         data = snapshot.get("data") or {}
-        all_local = self.all_local.isChecked()
-        signature = (snapshot.get("history_revision"), account.get("id"), account.get("region"),
-                     all_local, data.get("seq"), data.get("static_patch"))
+        all_queues = self.all_queues.isChecked()
+        signature = (snapshot.get("history_revision"), all_queues, data.get("seq"), data.get("static_patch"))
         if "history_revision" in snapshot and signature == self._signature:
             return
-        archive = load(all_local)
+        archive = load(all_queues)
         self._signature = signature if archive else None
-        own = bool(account.get("id")) and not all_local
-        scope = "当前账号" if own else "本地记录（不限账号）"
-        queues = "全部队列" if all_local else "海斗及队列未知的对局"
-        self.scope.setText(f"个人样本统计  ·  {scope}  ·  {queues}")
+        queues = "全部队列" if all_queues else "海克斯大乱斗"
+        self.scope.setText(f"本次实时查询样本（不落盘缓存）  ·  {queues}")
         archive = archive or {}
         games = archive.get("total_games", 0)
         self.summary.setText(
@@ -77,14 +80,11 @@ class PersonalArchive(QWidget):
             f"     胜率 {_rate(archive.get('win_rate'))}     平均 KDA {_kda(archive.get('avg_kda'))}"
         )
         note = "胜负未知的对局只计入场次和 KDA。KDA 按总击杀与助攻之和除以总死亡计算，零死亡按 1 计。"
-        if not own:
-            note = "每局只统计一名玩家，优先选择记录中标注的本人，其次是查询对象，最后取参与者列表首位。\n" + note
-        if not games:
-            note = "暂无对应战绩，请在「历史战绩」同步或导入 JSON。\n" + note
+        if not games and snapshot.get("history_count") and not all_queues:
+            note = "本次查询没有海克斯大乱斗战绩。勾选「包含全部模式队列」查看其他对局。"
+        elif not games:
+            note = "尚未获取战绩，请连接客户端后在「历史战绩」点击「实时查询战绩」。"
         self.note.setText(note)
-        prefix = "我的" if own else "本地"
-        self.hero_title.setText(f"{prefix}常用英雄表现")
-        self.augment_title.setText(f"{prefix}常用海克斯表现")
         heroes = {str(r["id"]): r["name"] for r in snapshot.get("heroes", [])}
         choices = {str(r["id"]): r for r in snapshot.get("augment_choices", [])}
         hero_rows = []

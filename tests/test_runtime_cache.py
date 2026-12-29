@@ -52,10 +52,11 @@ def test_one_rating_pass_for_all_surfaces_and_no_idle_rebuilds(runtime, monkeypa
     assert evaluate.call_count == 1
     assert "★" in hud.panel.offer_buttons[1].text()
     refresh.reset_mock()
+    monkeypatch.setattr(c.executor, "submit", lambda run: run())
     for _ in range(6):
         hud._tick()
         c._tick()
-        c._finish_job(("poll", {}, None, None))
+        c._job("poll", dict)
     assert evaluate.call_count == 1 and not refresh.called
     c.add_extra_augment("1030")
     hud._tick()

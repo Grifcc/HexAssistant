@@ -1,5 +1,6 @@
-"""Personal statistics from synthetic local history only."""
+"""Personal statistics from a single synthetic LCU reply."""
 import os
+from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -23,20 +24,19 @@ def game(mid, hero="1", win=True, augments=("1030",), **fields):
 
 
 @pytest.fixture
-def repo(tmp_path):
-    repository = Repository(tmp_path / "archive.db")
-    yield repository
-    repository.close()
+def repo():
+    return Repository()
 
 
 def test_personal_archive_filters_identity_region_and_queue_without_inventing_losses(repo):
     first = game("a", augments=("1030", "1030", "1004"))
     first["participants"][1]["deaths"] = 0
-    for row in (first, {**first, "provider": "lcu"}, game("a", region="EU"),
-                game("b", win=False, queue=3270), game("c", hero="22", win=None, augments=("1002",), queue=""),
-                game("d", hero="11", augments=("1097",), queue=0), game("classic", queue=450),
-                game("foreign", participants=[OTHER]), game("hidden", participants=[{**ME, "isHidden": True}])):
-        repo.upsert_match(row)
+    repo.set_matches([
+        first, {**first, "provider": "lcu"}, game("a", region="EU"),
+        game("b", win=False, queue=3270), game("c", hero="22", win=None, augments=("1002",), queue=2401),
+        game("d", hero="11", augments=("1097",), queue=3240), game("classic", queue=450),
+        game("foreign", participants=[OTHER]), game("hidden", participants=[{**ME, "isHidden": True}]),
+    ])
     stats = repo.personal_archive({**ME, "region": "cn"})
     assert (stats["total_games"], stats["wins"], stats["losses"]) == (4, 2, 1)
     assert stats["win_rate"] == 2 / 3 and stats["avg_kda"] == 32 / 6
@@ -52,57 +52,57 @@ def test_personal_archive_filters_identity_region_and_queue_without_inventing_lo
         {"augment_id": "1002", "games": 1, "wins": 0, "win_rate": None},
     ]
     assert repo.personal_archive({**ME, "id": "different"})["total_games"] == 0
+    assert repo.personal_archive(ME, all_queues=True)["total_games"] == 5
 
 
-def test_offline_uses_one_history_perspective_per_game_and_all_local_adds_other_queues(repo):
+def test_query_target_has_priority_and_changing_queue_filter_preserves_perspective(repo):
     assert repo.personal_archive() == {"total_games": 0, "wins": 0, "losses": 0, "win_rate": None,
                                        "avg_kda": None, "hero_stats": [], "augment_stats": []}
-    repo.upsert_match(game("a", queried_player_id="other"))
-    repo.upsert_match(game("b", self_player_id="", queried_player_id="me"))
-    repo.upsert_match(game("c", participants=[OTHER]))
-    repo.upsert_match(game("d", participants=[OTHER], queue=450))
-    assert repo.personal_archive(ME)["total_games"] == 2
-    assert repo.personal_archive()["total_games"] == 3
-    assert repo.personal_archive()["wins"] == 2
-    combined = repo.personal_archive(ME, all_local=True)
-    assert combined == repo.personal_archive(all_local=True)
-    assert combined["total_games"] == 4 and combined["win_rate"] == .5
-    assert [row["games"] for row in combined["hero_stats"]] == [2, 2]
+    repo.set_matches([game(str(i), queried_player_id="other", queue=queue)
+                      for i, queue in enumerate((2400, 2410, 450, "", 0))])
+    assert repo.personal_archive(ME)["wins"] == 2
+    assert repo.personal_archive()["losses"] == 2
+    assert repo.personal_archive(all_queues=True)["losses"] == 5
+    assert repo.personal_archive(ME, all_queues=True)["wins"] == 5
 
 
-def test_archive_is_not_limited_to_the_recent_100_games(repo):
-    for i in range(105):
-        repo.upsert_match(game(str(i), win=i < 50))
-    assert repo.personal_archive(ME)["win_rate"] == 50 / 105
+def test_archive_only_covers_the_current_query(repo):
+    repo.set_matches([game(str(i), win=i < 7) for i in range(20)])
+    assert repo.personal_archive()["win_rate"] == 7 / 20
+    repo.set_matches([game("new", queried_player_id="other")])
+    assert repo.personal_archive()["total_games"] == repo.personal_archive()["losses"] == 1
+    repo.clear()
+    assert repo.personal_archive(all_queues=True)["total_games"] == 0
 
 
-def test_duplicate_sources_prefer_settled_stats_for_same_verified_player(repo):
+@pytest.mark.parametrize("reverse", [True, False])
+def test_duplicate_entries_prefer_settled_stats_for_same_verified_player(repo, reverse):
     settled = game("one", region="local")
     settled["participants"][1]["deaths"] = 0
-    repo.upsert_match(game("one", region="local", win=None, provider="lcu", queried_player_id="me"))
-    repo.upsert_match(settled)
+    batch = [game("one", region="local", win=None, queried_player_id="me"), settled]
+    repo.set_matches(batch[::-1] if reverse else batch)
     archive = repo.personal_archive("me")
     assert archive["wins"] == archive["total_games"] == 1
     assert archive["avg_kda"] == 8
 
 
-def test_import_without_queue_cannot_reintroduce_a_known_non_mayhem_match(repo):
-    repo.upsert_match(game("classic", provider="lcu", queue=450))
-    repo.upsert_match(game("classic", provider="import", queue=""))
+def test_incomplete_duplicate_cannot_reintroduce_a_known_non_mayhem_match(repo):
+    repo.set_matches([game("classic", queue=450), game("classic", queue="")])
     assert repo.personal_archive(ME)["total_games"] == 0
     assert repo.personal_archive()["total_games"] == 0
-    assert repo.personal_archive(all_local=True)["total_games"] == 1
+    assert repo.personal_archive(all_queues=True)["total_games"] == 1
+    assert repo.get_match("classic")["queue"] == "450"
 
 
-def test_archive_tab_lazy_population_account_and_all_local_toggle(tmp_path, monkeypatch):
+def test_archive_tab_lazy_population_queue_filter_and_disconnect(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     monkeypatch.setenv("ARAMHEX_HOME", str(tmp_path / "recognition"))
-    controller = Controller(tmp_path, offline=True)
+    controller = Controller(tmp_path)
     controller.timer.stop()
-    controller.repo.upsert_match(game("win"))
-    controller.repo.upsert_match(game("loss", queue=450, participants=[OTHER]))
+    controller.lcu = Mock(lockfile_path="")
     controller.account = dict(ME)
     controller._connected = True
+    controller.repo.set_matches([game("win"), game("loss", queue=450, hero="11", win=False, augments=())])
     window = MainWindow(controller)
     try:
         window.show()
@@ -113,7 +113,10 @@ def test_archive_tab_lazy_population_account_and_all_local_toggle(tmp_path, monk
         window.history_tabs[3].click()
         app.processEvents()
         assert window.history_stack.currentWidget() is archive
-        assert "个人样本" in archive.scope.text() and "当前账号" in archive.scope.text()
+        assert "本次实时查询样本（不落盘缓存）" in archive.scope.text()
+        assert archive.all_queues.text() == "包含全部模式队列"
+        assert archive.hero_title.text() == "近期常用英雄表现"
+        assert archive.augment_title.text() == "近期常用海克斯表现"
         assert "1 场" in archive.summary.text() and "100.0%" in archive.summary.text()
         assert "平均 KDA 4.00" in archive.summary.text()
         hero, augment = archive.hero_table, archive.augment_table
@@ -123,21 +126,19 @@ def test_archive_tab_lazy_population_account_and_all_local_toggle(tmp_path, monk
         assert augment.item(0, 1).text() == "尤里卡" and augment.item(0, 2).text() == "1"
         controller.changed.emit()
         assert hero.refresh_count == augment.refresh_count == 1
-        archive.all_local.click()
-        assert "全部队列" in archive.scope.text() and "50.0%" in archive.summary.text()
+        archive.all_queues.click()
+        assert "2 场" in archive.summary.text() and "50.0%" in archive.summary.text()
         assert hero.rowCount() == 2 and augment.rowCount() == 1
-        archive.all_local.click()
-        controller.account = {**ME, "id": "elsewhere"}
+        archive.all_queues.click()
+        assert hero.rowCount() == 1
+        controller.lcu.recent_matches.assert_not_called()
+        controller._disconnect_lcu()
         controller.changed.emit()
         assert not hero.rowCount() and not augment.rowCount()
-        assert "暂无" in archive.note.text()
-        controller._connected = False
-        controller.changed.emit()
-        assert hero.rowCount() == 1 and "当前账号" not in archive.scope.text()
+        assert "尚未获取战绩，请连接客户端后在「历史战绩」点击「实时查询战绩」。" in archive.note.text()
     finally:
         window.close()
         window.deleteLater()
         controller.close()
         controller.executor.shutdown(wait=True, cancel_futures=True)
-        controller.repo.close()
         app.processEvents()

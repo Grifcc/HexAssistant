@@ -1,16 +1,14 @@
-"""Local match storage. No identity is inferred from a display name."""
+"""Normalize official client replies and present one volatile query at a time."""
 from __future__ import annotations
 
 import itertools
 import json
 import math
-import sqlite3
-import threading
 from collections import defaultdict
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
-from .match_data import full_riot_id, hidden, public_name, stable_id, valid_id
+from .match_data import full_riot_id, hidden, public_name, public_puuid, queryable, stable_id, valid_id
 
 
 class HistoryError(ValueError):
@@ -92,7 +90,7 @@ def _augment_ids(participant, stats):
 
 
 def normalize_match(raw: dict, region="local") -> dict:
-    """Accept the local interchange shape, LCU detail, or a match-v5 export."""
+    """Accept client detail records, nested match data, or already normalized rows."""
     if not isinstance(raw, dict):
         raise HistoryError("每条战绩必须是 JSON 对象")
     metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
@@ -151,7 +149,7 @@ def normalize_match(raw: dict, region="local") -> dict:
     if isinstance(queue, dict):
         queue = queue.get("id", queue.get("queueId"))
     output = {
-        "id": mid, "provider": text(raw.get("provider") or data.get("provider"), "import"),
+        "id": mid, "provider": text(raw.get("provider") or data.get("provider"), "lcu"),
         "region": text(raw.get("region") or data.get("region"), text(region, "local")),
         "queue": text(queue) or text(data.get("queueId")) or text(data.get("gameMode")),
         "patch": text(data.get("patch") or data.get("gameVersion")),
@@ -171,19 +169,22 @@ def match_key(match):
 
 
 def _history_perspective(match):
-    """One display row per saved match. This fallback does not establish identity."""
+    """Prefer the query target, even for games also including the signed-in player."""
     players = match["participants"]
-    focus = match.get("self_player_id") or match.get("queried_player_id")
+    focus = match.get("queried_player_id") or match.get("self_player_id")
     return next((p for p in players if p["id"] == focus), players[0])
 
 
-def _match_row(key, m, p):
-    return {"id": key, "key": key, "match_id": m["id"], "name": p["name"], "player_id": p["id"],
-            "champion": p["champion_id"], "champion_id": p["champion_id"],
-            "win": p["win"], "kda": f"{p['kills']}/{p['deaths']}/{p['assists']}",
-            "kills": p["kills"], "deaths": p["deaths"], "assists": p["assists"],
-            "started_at": m["started_at"], "region": m["region"], "queue": m["queue"],
-            "duration": m["duration"], "participants": m["participants"]}
+def _match_row(key, m, p, *, include_roster=True):
+    row = {"id": key, "key": key, "match_id": m["id"], "name": p["name"], "player_id": p["id"],
+           "champion": p["champion_id"], "champion_id": p["champion_id"],
+           "win": p["win"], "kda": f"{p['kills']}/{p['deaths']}/{p['assists']}",
+           "kills": p["kills"], "deaths": p["deaths"], "assists": p["assists"],
+           "started_at": m["started_at"], "region": m["region"], "queue": m["queue"],
+           "duration": m["duration"]}
+    if include_roster:
+        row["participants"] = deepcopy(m["participants"])
+    return row
 
 
 def _summary(rows):
@@ -208,74 +209,78 @@ def unpack_matches(body):
         if isinstance(games, dict) and isinstance(games.get("games"), list):
             return games["games"]
         return [body]
-    raise HistoryError("战绩文件应为对局对象、数组或含 matches 数组的对象")
+    raise HistoryError("客户端战绩列表格式无效")
+
+
+def _batch(matches):
+    """Build a fresh batch without referring to any earlier query."""
+    def quality(match):
+        return (len(match["participants"]), match["queue"] not in ("", "0"),
+                _history_perspective(match)["win"] is not None)
+
+    batch = {}
+    for raw in matches:
+        match = normalize_match(raw)
+        key = match_key(match)
+        # An abbreviated projection must not overwrite a more complete roster.
+        previous = batch.get(key)
+        if previous and quality(previous) > quality(match):
+            continue
+        batch[key] = match
+    return dict(sorted(batch.items(), key=lambda item: item[1]["started_at"], reverse=True))
+
+
+def opponent_summary(matches, player, limit=10):
+    """Summarize a single LCU reply, retaining only the requested player's rows."""
+    if not queryable(player):
+        return _summary([])
+    sid = public_puuid(player)
+    region = text(player.get("region"), "local").casefold()
+    rows = []
+    for key, match in _batch(matches).items():
+        if region != "local" and match["region"].casefold() != region:
+            continue
+        target = match.get("queried_player_id") or sid
+        if not target or (sid and target != sid):
+            continue
+        member = next((p for p in match["participants"] if stable_id(p) == target), None)
+        if member:
+            rows.append(_match_row(key, match, member, include_roster=False))
+    # For a Riot ID resolved by LCU, require one unambiguous player and region.
+    if len({(r["player_id"], r["region"].casefold()) for r in rows}) != 1:
+        return _summary([])
+    return _summary(rows[:max(1, min(10, int(limit)))])
 
 
 class Repository:
-    def __init__(self, db_path):
-        self.path = Path(db_path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
-        self._db = sqlite3.connect(self.path, check_same_thread=False)
-        self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.executescript("""
-            CREATE TABLE IF NOT EXISTS matches (
-              key TEXT PRIMARY KEY, provider TEXT NOT NULL, region TEXT NOT NULL,
-              match_id TEXT NOT NULL, started_at TEXT NOT NULL, payload TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS match_time ON matches(started_at DESC);
-        """)
-        self._db.commit()
+    """The controller publishes completed queries here on the UI thread."""
 
-    def upsert_match(self, normalized_match):
-        match = normalize_match(normalized_match)
-        key = match_key(match)
-        with self._lock, self._db:
-            previous = self._db.execute("SELECT payload FROM matches WHERE key=?", (key,)).fetchone()
-            if previous and match.get("queried_player_id"):
-                old = json.loads(previous[0])
-                # A per-player history list can contain a shorter projection of
-                # the very same game. Do not replace a full detail with that.
-                old_ids = {p["id"] for p in old["participants"] if p.get("identity_stable")}
-                new_ids = {p["id"] for p in match["participants"]}
-                if not old_ids.issubset(new_ids) or len(old["participants"]) > len(match["participants"]):
-                    return False
-                if old.get("self_player_id") in new_ids and not match.get("self_player_id"):
-                    match["self_player_id"] = old["self_player_id"]
-            payload = json.dumps(match, ensure_ascii=False, sort_keys=True)
-            if previous and previous[0] == payload:
-                return False
-            self._db.execute("INSERT INTO matches VALUES(?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET started_at=excluded.started_at,payload=excluded.payload",
-                             (key, match["provider"], match["region"], match["id"], match["started_at"], payload))
-        return True
+    def __init__(self):
+        self._matches = {}
 
-    def import_file(self, path):
-        path = Path(path)
-        if path.stat().st_size > 50 * 1024 * 1024:
-            raise HistoryError("导入文件超过 50 MiB，请分批导入")
-        try:
-            body = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (UnicodeError, json.JSONDecodeError):
-            raise HistoryError("战绩文件不是有效的 UTF-8 JSON") from None
-        rows = unpack_matches(body)
-        if len(rows) > 10000:
-            raise HistoryError("单次最多导入 10,000 场")
-        # Validate the entire file before writing; an invalid row must not half-import.
-        matches = [normalize_match(row, body.get("region", "local") if isinstance(body, dict) else "local") for row in rows]
-        imported = sum(self.upsert_match(row) for row in matches)
-        return {"imported": imported, "skipped": len(matches) - imported}
+    def __len__(self):
+        return len(self._matches)
 
-    def _all(self, since=None):
-        with self._lock:
-            if since:
-                rows = self._db.execute("SELECT key,payload FROM matches WHERE started_at>=? ORDER BY started_at DESC", (since,)).fetchall()
-            else:
-                rows = self._db.execute("SELECT key,payload FROM matches ORDER BY started_at DESC").fetchall()
-        return [(key, json.loads(payload)) for key, payload in rows]
+    def set_matches(self, matches):
+        self._matches = _batch(matches)
 
-    def list_matches(self, query="", limit=100):
-        q = text(query).casefold()
+    def clear(self):
+        self._matches = {}
+
+    close = clear
+
+    def get_match(self, key):
+        matches = self._matches
+        key = str(key)
+        if key in matches:
+            return deepcopy(matches[key])
+        found = [m for m in matches.values() if m["id"] == key]
+        return deepcopy(found[0]) if len(found) == 1 else {}
+
+    def list_matches(self, filter_text="", limit=100):
+        q = text(filter_text).casefold()
         out = []
-        for key, m in self._all():
+        for key, m in self._matches.items():
             players = m["participants"]
             found = [p for p in players if q and (q == p["id"].casefold() or q == p["name"].casefold())]
             if not found and q and "#" not in q:
@@ -289,47 +294,43 @@ class Repository:
         return out
 
     def player_summary(self, player, limit=10):
-        return self.roster_summaries([player], limit)[0]
+        """Filter the current display batch by stable ID or an unambiguous full tag."""
+        sid = stable_id(player)
+        tag = "" if hidden(player) or sid else full_riot_id(public_name(player)).casefold()
+        if not sid and not tag:
+            return _summary([])
+        region = text(player.get("region"), "local").casefold()
+        rows = []
+        for key, match in self._matches.items():
+            if match["region"].casefold() != region:
+                continue
+            for member in match["participants"]:
+                member_id = stable_id(member)
+                if member_id and (member_id == sid or (tag and full_riot_id(member["name"]).casefold() == tag)):
+                    rows.append(_match_row(key, match, member))
+        if len({row["player_id"] for row in rows}) != 1:
+            return _summary([])
+        return _summary(rows[:max(1, min(100, int(limit)))])
 
-    def personal_archive(self, player=None, all_local=False) -> dict:
-        """Count one perspective per region and game across all providers.
-
-        A signed-in player needs a stable ID and matching region. Offline, use
-        the history list's perspective. Only an explicit all_local request also
-        includes other queues. Unsettled games never count as losses.
-        """
+    def personal_archive(self, player=None, all_queues=False) -> dict:
+        """Count one perspective per game. A queue filter never changes the player."""
         from .recommendation import MAYHEM_QUEUES
 
-        own = player is not None and not all_local
-        if own:
-            if isinstance(player, str):
-                player = {"id": player}
+        if isinstance(player, str):
+            player = {"id": player}
+        if player is not None:
             sid = stable_id(player)
             region = text(player.get("region"), "local").casefold()
-        matches = {}
-        excluded = set()
-        for _, match in self._all():
-            key = (match["region"].casefold(), match["id"])
-            if not all_local and match["queue"] not in ("", "0") and match["queue"] not in MAYHEM_QUEUES:
-                # A second provider may omit the queue on the same game.
-                excluded.add(key)
+        members = []
+        for match in self._matches.values():
+            if not all_queues and match["queue"] not in MAYHEM_QUEUES:
                 continue
-            if own:
-                if not sid or region != key[0]:
-                    continue
+            if player is None:
+                members.append(_history_perspective(match))
+            elif sid and match["region"].casefold() == region:
                 member = next((p for p in match["participants"] if stable_id(p) == sid), None)
-                if not member:
-                    continue
-            else:
-                member = _history_perspective(match)
-            # A duplicate imported roster can be less complete than the client
-            # record. Prefer a known perspective, then settled, detailed stats.
-            perspective = 2 if own or match.get("self_player_id") else int(bool(match.get("queried_player_id")))
-            quality = (perspective, member["win"] is not None, len(member["augments"]))
-            if key not in matches or quality > matches[key][0]:
-                matches[key] = quality, member
-
-        members = [member for key, (_, member) in matches.items() if key not in excluded]
+                if member:
+                    members.append(member)
         heroes, augments = defaultdict(list), defaultdict(list)
         for member in members:
             if member["champion_id"] not in ("", "0"):
@@ -352,44 +353,6 @@ class Repository:
                 "win_rate": totals["win_rate"], "avg_kda": totals["kda"],
                 "hero_stats": grouped(heroes, "champion_id"), "augment_stats": grouped(augments, "augment_id")}
 
-    def roster_summaries(self, players, limit=10):
-        """One pass through history. Never merge partial names or different regions."""
-        limit = max(1, min(100, int(limit)))
-        targets = []
-        for player in players:
-            sid = stable_id(player)
-            name = "" if sid or hidden(player) else full_riot_id(public_name(player)).casefold()
-            targets.append((text(player.get("region"), "local").casefold(), sid, name))
-        wanted = {key for key in targets if key[1] or key[2]}
-        records = {key: {} for key in wanted}
-        identities = {key: set() for key in wanted}
-        if wanted:
-            for key, m in self._all():
-                region = m["region"].casefold()
-                for p in m["participants"]:
-                    sid = stable_id(p)
-                    if not sid:
-                        continue
-                    name = full_riot_id(p["name"]).casefold()
-                    for target in ((region, sid, ""), (region, "", name)):
-                        if target not in wanted:
-                            continue
-                        identities[target].add(sid)
-                        bucket = records[target]
-                        if len(bucket) < limit and m["id"] not in bucket:
-                            bucket[m["id"]] = _match_row(key, m, p)
-        # A Riot ID can change hands. If the same tag maps to multiple stable
-        # IDs in the cache, require an explicit client lookup before aggregating.
-        return [_summary(list(records[t].values()) if len(identities.get(t, ())) == 1 else []) for t in targets]
-
-    def get_match(self, key):
-        with self._lock:
-            row = self._db.execute("SELECT payload FROM matches WHERE key=?", (str(key),)).fetchone()
-            if not row:
-                rows = self._db.execute("SELECT payload FROM matches WHERE match_id=? LIMIT 2", (str(key),)).fetchall()
-                row = rows[0] if len(rows) == 1 else None
-        return json.loads(row[0]) if row else {}
-
     def premade_pairs(self, players=None, min_games=3, days=30):
         """Return pair evidence only, never turn connected pairs into a party."""
         min_games, days = max(1, int(min_games)), max(1, min(int(days), 3650))
@@ -403,7 +366,9 @@ class Repository:
                 return []
             current = {text(p.get("id") or p.get("puuid")): p for p in players if isinstance(p, dict)}
         pairs = {}
-        for key, m in self._all(since):
+        for key, m in self._matches.items():
+            if m["started_at"] < since:
+                continue
             teams = {}
             for p in m["participants"]:
                 if not p["identity_stable"] or p["team"] in ("", "0") or (wanted is not None and p["id"] not in wanted):
@@ -423,7 +388,3 @@ class Repository:
                     row["games"] += 1
                     row["evidence"].append({"key": key, "match_id": m["id"], "started_at": m["started_at"], "team": a["team"]})
         return sorted((r for r in pairs.values() if r["games"] >= min_games), key=lambda r: (-r["games"], r["names"]))
-
-    def close(self):
-        with self._lock:
-            self._db.close()

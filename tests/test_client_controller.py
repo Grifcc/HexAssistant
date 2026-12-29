@@ -130,7 +130,7 @@ def test_old_poll_and_history_cannot_restore_previous_identity(harness, monkeypa
     old = factory.return_value
     old.recent_matches.return_value = [{"id": "stale"}]
     write = Mock(return_value=True)
-    monkeypatch.setattr(c.repo, "upsert_match", write)
+    monkeypatch.setattr(c.repo, "set_matches", write)
     c.connect_client()
     jobs.pop(0)()
     jobs.pop(0)()

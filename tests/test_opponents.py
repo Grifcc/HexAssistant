@@ -1,18 +1,20 @@
 """Synthetic public-roster and per-player history checks. No client access."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
-from haidou.history import Repository, normalize_match
+from haidou.history import Repository, normalize_match, opponent_summary
 from haidou.match_data import match_roster, merge_roster
+from haidou.opponents import OpponentHistory
 from haidou.providers import LcuProvider, ProviderError, normalize_live
 
 
 @pytest.fixture
-def repo(tmp_path):
-    db = Repository(tmp_path / "synthetic.sqlite")
-    yield db
-    db.close()
+def repo():
+    return Repository()
 
 
 @pytest.fixture
@@ -133,7 +135,7 @@ def test_rejected_queries_never_call_endpoint(api, query):
 
 
 @pytest.mark.parametrize("target", ["对面#TAG", {"name": "对面#TAG", "id": "", "region": "CN"}])
-def test_exact_riot_id_query_and_preserved_my_perspective(api, repo, target):
+def test_exact_riot_id_query_keeps_login_for_roster_and_target_for_list(api, repo, target):
     api.routes.update({"/lol-summoner/v1/summoners": [
         {"puuid": "doppelganger", "gameName": "对面", "tagLine": "other"},
         {"puuid": "target", "gameName": "对面", "tagLine": "TAG"}],
@@ -144,8 +146,8 @@ def test_exact_riot_id_query_and_preserved_my_perspective(api, repo, target):
     match = matches[0]
     assert match["queried_player_id"] == "target" and match["self_player_id"] == "mine"
     assert match["queue"] == "450" and match["id"] == "42"
-    repo.upsert_match(match)
-    assert repo.list_matches()[0]["player_id"] == "mine"
+    repo.set_matches(matches)
+    assert repo.list_matches()[0]["player_id"] == "target"
     assert repo.list_matches("对面#TAG")[0]["kda"] == "7/4/3"
     assert not repo.list_matches("对面#TA")
     opponents = match_roster(repo.get_match(repo.list_matches()[0]["key"]))
@@ -171,7 +173,7 @@ def test_direct_id_queries_do_not_resolve_nicknames_or_assign_target_to_login(ap
     result = api.recent_matches({"name": "旧昵称", "id": "target"})[0]
     assert len(api.calls) == 1 and "self_player_id" not in result
     assert all(p["side"] == "unknown" for p in match_roster(result))
-    repo.upsert_match(result)
+    repo.set_matches([result])
     assert repo.list_matches()[0]["player_id"] == "target"
 
 
@@ -182,28 +184,101 @@ def test_incomplete_history_must_not_be_attached_to_first_participant(api):
         api.recent_matches({"id": "target"})
 
 
-def test_single_projection_cannot_destroy_full_history(repo):
-    repo.upsert_match({**game(8), "self_player_id": "mine"})
+def test_short_projection_deduplicates_only_within_current_reply(repo):
+    full = {**game(8), "self_player_id": "mine"}
     short = {**game(8), "queried_player_id": "target"}
     short["participants"] = short["participants"][1:]
-    assert not repo.upsert_match(short)
+    repo.set_matches([full, short])
     saved = repo.get_match("8")
     assert saved["self_player_id"] == "mine" and len(saved["participants"]) == 2
+    repo.set_matches([short])
+    assert len(repo.get_match("8")["participants"]) == 1
 
 
 def test_summaries_by_region_stable_id_latest_limit_and_missing_outcomes(repo):
-    for raw in (game(1), game(2, result=True), game(3, result=None), game(4, region="EUW")):
-        repo.upsert_match(raw)
-    summaries = repo.roster_summaries([{"id": "target", "region": "CN"}, {"name": "对面#TAG", "region": "CN"},
-                                       {"name": "对面", "region": "CN"}], limit=2)
+    batch = [game(1), game(2, result=True), game(3, result=None), game(4, region="EUW")]
+    repo.set_matches(batch)
+    players = [{"id": "target"}, {"name": "对面#TAG"}, {"name": "对面"}]
+    summaries = [repo.player_summary({**p, "region": "CN"}, limit=2) for p in players]
     assert summaries[0] == summaries[1]
     assert summaries[0]["games"] == 2 and summaries[0]["wins"] == 1 and summaries[0]["losses"] == 0
     assert summaries[0]["win_rate"] == 1 and summaries[0]["kda"] == 2.5
     assert [m["match_id"] for m in summaries[0]["matches"]] == ["3", "2"]
     assert summaries[2]["games"] == 0 and summaries[2]["win_rate"] is None and summaries[2]["kda"] is None
-    repo.upsert_match(game(5, player="different"))
+    repo.set_matches([*batch, game(5, player="different")])
     assert repo.player_summary({"name": "对面#TAG", "region": "CN"})["games"] == 0
     assert repo.player_summary({"id": "target", "region": "CN"})["games"] == 3
+
+
+def test_live_summary_has_no_roster_and_rejects_mismatched_or_ambiguous_target():
+    player = {"name": "对面#TAG", "region": "CN"}
+    batch = [{**game(i, result=i % 2 == 0), "queried_player_id": "target"} for i in range(1, 13)]
+    summary = opponent_summary(batch, player)
+    assert (summary["games"], summary["wins"], summary["losses"]) == (10, 5, 5)
+    assert summary["kda"] == 2.5 and summary["win_rate"] == .5
+    assert [m["match_id"] for m in summary["matches"]] == list(map(str, range(12, 2, -1)))
+    assert all("participants" not in m for m in summary["matches"])
+    assert not opponent_summary(batch, {**player, "id": "mine"})["games"]
+    assert not opponent_summary(batch, {**player, "region": "EUW"})["games"]
+    mixed = [*batch, {**game(13, player="other"), "queried_player_id": "other"}]
+    assert not opponent_summary(mixed, player)["games"]
+
+
+@pytest.fixture
+def history(api):
+    api.routes["/lol-match-history/v1/products/lol/target/matches"] = [game(1)]
+    match = normalize_match({**game(2), "self_player_id": "mine"})
+    # No repository on this controller. Only the selected roster and LCU reply are available.
+    controller = SimpleNamespace(lcu=api, _connected=True, offline=False, _closed=False, _pending=set(),
+                                 catalog=SimpleNamespace(hero_name=str), _job=Mock(), account_match=lambda key: match)
+    history = OpponentHistory(controller)
+    history.update_live({"game_id": "active", "participants": match_roster(match)})
+    history.select_match("2")
+    return history
+
+
+@pytest.mark.parametrize(("reply", "status"), [
+    ([], "未返回战绩"), (ProviderError("HTTP 403"), "查询受限"), (RuntimeError("private"), "查询失败"),
+])
+def test_slot_requery_drops_previous_details_even_on_failure(history, reply, status, monkeypatch):
+    key = history.rows()[0]["key"]
+    history.request(key)
+    _, work, done = history.c._job.call_args.args
+    done(work(), None)
+    assert history.rows()[0]["status"] == "已同步" and history.matches(key)[0]["kda"] == "7/4/3"
+    assert history.rows("saved")[0]["status"] == "点击查询"
+    monkeypatch.setattr(history.c.lcu, "recent_matches", Mock(side_effect=[reply]))
+    history.request(key)
+    assert history.rows()[0]["status"] == "查询中" and history.matches(key) == []
+    _, work, done = history.c._job.call_args.args
+    try:
+        done(work(), None)
+    except ProviderError as exc:
+        done(None, str(exc))
+    row = history.rows()[0]
+    assert row["status"] == status and "private" not in row["details"]
+    assert not row["games"] and history.matches(key) == []
+
+
+def test_obsolete_reply_cannot_repopulate_reselected_match_or_repeated_live_roster(history):
+    key = history.rows("saved")[0]["key"]
+    history.request(key)
+    _, work, done = history.c._job.call_args.args
+    reply = work()
+    history.clear_saved()
+    history.select_match("2")
+    done(reply, None)
+    assert not history.matches(key) and history.rows("saved")[0]["status"] == "点击查询"
+    key = history.rows()[0]["key"]
+    history.request(key)
+    _, work, done = history.c._job.call_args.args
+    reply = work()
+    roster = match_roster(history.c.account_match("2"))
+    history.update_live({"game_id": "active", "phase": "client", "participants": roster})
+    assert not history.live
+    history.update_live({"game_id": "next", "phase": "ingame", "participants": roster})
+    done(reply, None)
+    assert not history.matches(key) and history.rows()[0]["status"] == "点击查询"
 
 
 def test_hidden_history_and_sentinel_ids_never_gain_cross_match_identity():

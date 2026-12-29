@@ -1,4 +1,4 @@
-"""Synthetic post-game rosters, using only the local catalog and repository."""
+"""Synthetic post-game rosters from a single LCU query batch."""
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -24,8 +24,8 @@ def history(tmp_path, monkeypatch):
                 "augments": ["1030", "1097", "1002"], "kills": i, "deaths": 2, "assists": 9}
                for i in range(10)]
     players[-1]["name"] = "<b>对方</b>#CN1"
-    controller.repo.upsert_match({"id": "main", "region": "CN", "participants": players,
-                                  "self_player_id": "player-0", "started_at": 1745000000})
+    controller.repo.set_matches([{"id": "main", "region": "CN", "participants": players,
+                                  "self_player_id": "player-0", "started_at": 1745000000}])
     window = MainWindow(controller)
     window.show()
     window.navigation.setCurrentRow(1)
@@ -57,11 +57,12 @@ def test_interleaved_five_vs_five_uses_grouped_teams_and_local_images(history):
     assert controller.repo.get_match("main")["participants"][0]["items"] == ["1058", "1058", "3006"]
 
 
-def test_player_link_uses_exact_local_identity_and_region_then_releases_on_search(history):
+def test_player_link_filters_batch_by_exact_identity_and_region_then_releases_on_search(history):
     controller, window, players = history
-    for mid, region, pid in [("other", "CN", "player-2"), ("foreign", "EU", "player-2"),
-                             ("namesake", "CN", "different-id")]:
-        controller.repo.upsert_match({"id": mid, "region": region, "participants": [{**players[2], "id": pid}]})
+    additional = [{"id": mid, "region": region, "participants": [{**players[2], "id": pid}]}
+                  for mid, region, pid in [("other", "CN", "player-2"), ("foreign", "EU", "player-2"),
+                                           ("namesake", "CN", "different-id")]]
+    controller.repo.set_matches([controller.repo.get_match("main"), *additional])
     view = window.history_details
     cursor = view.document().find("队员2#CN1")
     assert cursor.charFormat().anchorHref() == "player:player-2"
@@ -77,8 +78,8 @@ def test_player_link_uses_exact_local_identity_and_region_then_releases_on_searc
 
 def test_missing_identity_and_unknown_teams_do_not_infer_sides(history):
     controller, window, players = history
-    controller.repo.upsert_match({"id": "partial", "participants": [
-        {**players[0], "team": "0", "isHidden": True}, players[1], players[2]]})
+    controller.repo.set_matches([{"id": "partial", "participants": [
+        {**players[0], "team": "0", "isHidden": True}, players[1], players[2]]}])
     window.history_query.setText("partial")
     window._refresh_history()
     text = window.history_details.toPlainText()
@@ -90,8 +91,8 @@ def test_missing_identity_and_unknown_teams_do_not_infer_sides(history):
 
 def test_public_riot_tag_fallback_never_uses_match_local_id(history):
     controller, window, players = history
-    controller.repo.upsert_match({"id": "tagged", "region": "CN",
-                                  "participants": [{"name": players[3]["name"]}, {"name": "同名"}]})
+    controller.repo.set_matches([controller.repo.get_match("main"), {"id": "tagged", "region": "CN",
+                                  "participants": [{"name": players[3]["name"]}, {"name": "同名"}]}])
     window.history_query.setText("tagged")
     window._refresh_history()
     doc = window.history_details.document()

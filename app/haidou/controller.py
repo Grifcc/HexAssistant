@@ -3,9 +3,10 @@ from __future__ import annotations
 import copy
 import json
 import time
-import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 from PySide6.QtCore import QObject, QTimer, Signal
 from . import __version__
 from .catalog import Catalog
@@ -16,13 +17,24 @@ from .hotkeys import GlobalHotkeys
 from .match_data import merge_roster
 from .offer_context import enemy_profile
 from .opponents import OpponentHistory
-from .providers import LcuProvider, LiveProvider, LoginChanged, ProviderError
+from .providers import LcuProvider, LiveProvider, LoginChanged, ProviderError, StaleConnection
 from .recommendation import recommend_items
+
+
+@dataclass
+class _Job:
+    work: Callable
+    done: Callable | None
+    token: object = field(default_factory=object)
+    value: object = None
+    error: str | None = None
+    disconnected: bool = False
 
 
 class Controller(QObject):
     MAX_POLL_FAILURES = 3
     changed = Signal()
+    history_cleared = Signal()
     message = Signal(str)
     toggle_hud = Signal()
     _completed = Signal(object)
@@ -33,7 +45,7 @@ class Controller(QObject):
         self.home.mkdir(parents=True, exist_ok=True)
         self.catalog = Catalog(self.home / "data")
         self.session = SessionStore()
-        self.repo = Repository(self.home / "history.sqlite3")
+        self.repo = Repository()
         self.engine = PersonalEngine(self.catalog, self.session, self.home / "recognition")
         self.offline = offline
         state = "离线模式" if offline else "未连接"
@@ -42,7 +54,7 @@ class Controller(QObject):
         self.lcu = None
         self.live = LiveProvider()
         self.executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="haidou")
-        self._pending = set()
+        self._pending: dict[str, _Job] = {}
         self._closed = False
         self._last_poll = 0.0
         self._last_poll_key = None
@@ -50,6 +62,7 @@ class Controller(QObject):
         self._connected = False
         self.account = {}
         self.history_revision = 0
+        self._history_game_session = None
         self.auto_connect = True
         self.auto_opponents = True
         self.hotkeys_enabled = True
@@ -163,29 +176,41 @@ class Controller(QObject):
     def _job(self, key, work, done=None):
         if key in self._pending or self._closed:
             return
-        self._pending.add(key)
+        self._pending[key] = _Job(work, done)
+        token = self._pending[key].token
         if key != "poll":
             self.changed.emit()
+
+        # Only queue a token in Qt. Cancelling a job also releases any result
+        # waiting for delivery and lets a new session reuse the same key.
         def run():
+            job = self._pending.get(key)
+            if job is None or job.token is not token:
+                return
             try:
-                value, error = work(), None
+                job.value = job.work()
             except Exception as exc:
-                value, error = None, str(exc) or type(exc).__name__
-            if not self._closed:
-                self._completed.emit((key, value, error, done))
+                job.error = str(exc) or type(exc).__name__
+                job.disconnected = isinstance(exc, (StaleConnection, LoginChanged))
+            if self._pending.get(key) is job:
+                self._completed.emit((key, token))
         self.executor.submit(run)
 
     def _finish_job(self, result):
-        key, value, error, done = result
-        self._pending.discard(key)
-        if self._closed:
+        key, token = result
+        job = self._pending.get(key)
+        if self._closed or job is None or job.token is not token:
             return
+        del self._pending[key]
         try:
-            if done:
-                done(value, error)
-            elif error:
-                self.status_text = error
-                self.message.emit(error)
+            if job.disconnected and key in ("history", "opponent"):
+                self._disconnect_lcu()
+                self._announce_lcu(job.error)
+            elif job.done:
+                job.done(job.value, job.error)
+            elif job.error:
+                self.status_text = job.error
+                self.message.emit(job.error)
         except Exception as exc:
             self.status_text = "处理结果失败：" + str(exc)
             self.message.emit(self.status_text)
@@ -211,6 +236,7 @@ class Controller(QObject):
         if self.engine.observing:
             try:
                 snap = self.engine.snapshot()
+                self._sync_history_game(self.session.snapshot())
                 state_key = snap.get("state_key")
                 vis = snap.get("vision", {})
                 self.connection["ocr"] = "识别中" if snap.get("game_window") else "等待游戏窗口"
@@ -240,7 +266,9 @@ class Controller(QObject):
 
     def snapshot(self):
         ctx = self._recompute()
-        self.opponent_history.update_live(ctx)
+        if self._connected and not self._closed:
+            self._sync_history_game(ctx)
+            self.opponent_history.update_live(ctx)
         account = dict(self.account) if self._connected else {}
         return {"version": __version__, "data": self.catalog.metadata, "connection": dict(self.connection),
                 "account": account, "opponents": self.opponent_history.rows(),
@@ -249,6 +277,7 @@ class Controller(QObject):
                 "hotkeys_enabled": self.hotkeys_enabled, "hotkeys_unavailable": self.hotkeys.unavailable,
                 "observing": self.engine.observing,
                 "history_revision": self.history_revision,
+                "history_count": len(self.repo),
                 "offline": self.offline, "connecting": self._connecting is not None,
                 "connected": self._connected, "history_busy": "history" in self._pending,
                 "busy": bool(self._pending), "context": ctx, "evaluation": copy.deepcopy(self._eval),
@@ -298,6 +327,8 @@ class Controller(QObject):
 
     def reset_session(self):
         self.session.reset()
+        self._history_game_session = None
+        self._clear_history()
         self._selection_hero = None
         self.engine.note_game(False)
         self.engine.clear_offer()
@@ -402,17 +433,35 @@ class Controller(QObject):
         self.connection["lcu"] = self.status_text = message
         self.message.emit(message)
 
+    def _clear_history(self):
+        self._pending.pop("history", None)
+        self._pending.pop("opponent", None)
+        if self.lcu is not None and hasattr(self.lcu, "cancel_history_queries"):
+            self.lcu.cancel_history_queries()
+        self.repo.clear()
+        self.opponent_history.clear()
+        self.history_revision += 1
+        self.history_cleared.emit()
+
+    def _sync_history_game(self, ctx, *, reset=False):
+        # OCR can also start/end a game before the next client poll.
+        current = ctx["session_id"] if ctx["phase"] == "ingame" else None
+        if reset or current != self._history_game_session:
+            self._history_game_session = current
+            self._clear_history()
+
     def _disconnect_lcu(self):
         # A reconnect can yield exactly the same account and lobby strings.
         # Its first successful poll must still replace the connection banner.
         self._last_poll_key = None
         old, self.lcu = self.lcu, None
         self.account = {}
-        self.opponent_history.clear()
         self._connected = False
+        self._clear_history()
         self._poll_failures = 0
         if old is not None:
-            old.close()
+            if hasattr(old, "close"):
+                old.close()
             clear = {"participants": [], "player_identity": None, "source": "lcu"}
             ctx = self.session.snapshot()
             if ctx["phase"] == "champ_select":
@@ -456,7 +505,10 @@ class Controller(QObject):
         if state:
             self._connected = True
             if state.get("identity"):
-                self.account = {**state["identity"], "region": state.get("region") or self.account.get("region", "local")}
+                account = {**state["identity"], "region": state.get("region") or self.account.get("region", "local")}
+                if self.account.get("id") and any(account.get(k) != self.account.get(k) for k in ("id", "region")):
+                    self._clear_history()
+                self.account = account
             if self._poll_failures:
                 self._announce_lcu("已恢复客户端连接")
             self._poll_failures = 0
@@ -465,7 +517,9 @@ class Controller(QObject):
             return
         # Suspend history queries immediately. Reuse the current connection
         # for a limited number of polls in case the failure was transient.
-        self._connected = False
+        if self._connected:
+            self._connected = False
+            self._clear_history()
         self._poll_failures += 1
         reason = reason or "未收到客户端数据"
         if self._poll_failures >= self.MAX_POLL_FAILURES:
@@ -516,11 +570,19 @@ class Controller(QObject):
     def _apply_live_state(self, lcu, live):
         ctx = self.session.snapshot()
         game_id = lcu.get("game_id")
+        finished = lcu.get("client_phase") in ("EndOfGame", "PreEndOfGame", "WaitingForStats")
+        if finished:
+            # The Live endpoint can briefly return the previous game after
+            # gameflow has finished. Do not recreate its opponents.
+            live = {}
+            lcu = {**lcu, "phase": "client", "participants": []}
         game_time = live.get("game_time")
         new_game = bool(game_id and self._live_game_id and game_id != self._live_game_id)
         restarted = game_time is not None and self._last_live_time is not None and game_time + 20 < self._last_live_time
-        ended = ctx.get("phase") == "ingame" and lcu.get("client_phase") in ("EndOfGame", "PreEndOfGame", "WaitingForStats", "Lobby", "None") and not live
-        if new_game or restarted or ended:
+        ended = ctx.get("phase") == "ingame" and (finished or (
+            lcu.get("client_phase") in ("Lobby", "None", "Matchmaking", "ChampSelect") and not live))
+        reset = new_game or restarted or ended
+        if reset:
             self.session.reset(keep_hero=False)
             self._selection_hero = None
             self._last_live_time = None
@@ -569,11 +631,12 @@ class Controller(QObject):
         if merged:
             self.session.update_live(merged, session_id=ctx["session_id"], hero_source=hero_source)
             current = self.session.snapshot()
+            self._sync_history_game(current, reset=reset)
             if current["champion_id"]:
                 source = current["sources"].get("champion_id", {}).get("source")
                 self.engine.sync_hero(current["champion_id"], source)
             if self._connected and self.auto_opponents and self.engine.observing and merged.get("phase") == "ingame":
-                self.opponent_history.update_live(self.session.snapshot())
+                self.opponent_history.update_live(current)
                 self.opponent_history.request_all("live", automatic=True)
 
     def query_opponent(self, key):
@@ -587,65 +650,70 @@ class Controller(QObject):
         self.opponent_history.select_match(match_key)
         return self.opponent_history.rows("saved")
 
+    def clear_saved_opponents(self):
+        self.opponent_history.clear_saved()
+
     def opponent_matches(self, key):
         return self.opponent_history.matches(key)
 
+    def dismiss_history(self):
+        """Leaving the history page ends the query but keeps the live HUD intact."""
+        self._pending.pop("history", None)
+        self.repo.clear()
+        self.clear_saved_opponents()
+        self.history_revision += 1
+        self.changed.emit()
+
     def refresh_history(self, query=""):
-        if self.offline or not self._connected or self.lcu is None:
-            self.message.emit("请先在连接与设置页连接客户端，或导入战绩 JSON")
+        if self._closed or self.offline or not self._connected or self.lcu is None:
+            self.message.emit("历史战绩仅通过已连接的本机英雄联盟客户端官方接口实时获取（不保存本地缓存）")
             return
+        if "history" in self._pending:
+            return
+        self._sync_history_game(self.session.snapshot())
         provider = self.lcu
+        revision = self.history_revision
+        # Drop the previous query even if this lookup fails or returns no rows.
+        self.repo.clear()
+        self.clear_saved_opponents()
+
         def work():
             try:
-                rows = provider.recent_matches(query, limit=20)
+                return provider.recent_matches(query, limit=20)
             except ProviderError:
                 raise
             except Exception:
                 raise ProviderError("战绩查询失败，请稍后重试") from None
-            written = 0
-            for row in rows:
-                if self._closed or provider is not self.lcu:
-                    break
-                written += self.repo.upsert_match(row)
-            return written, len(rows)
-        def done(value, error):
-            if provider is not self.lcu or not self._connected:
+
+        def done(rows, error):
+            if (self._closed or provider is not self.lcu or not self._connected
+                    or self.history_revision != revision):
                 return
             self.history_revision += 1
-            self.opponent_history.refresh_cache()
-            self.status_text = error or f"查询完成：返回 {value[1]} 场，新增或更新 {value[0]} 场"
+            if not error:
+                self.repo.set_matches(rows)
+            self.status_text = error or f"实时获取完成：客户端接口返回 {len(rows)} 场战绩（仅当前会话展示，不落盘缓存）"
             self.message.emit(self.status_text)
         self._job("history", work, done)
 
-    def import_history(self, path):
-        def done(value, error):
-            self.history_revision += 1
-            self.opponent_history.refresh_cache()
-            self.status_text = error or f"战绩导入完成：写入 {value['imported']} 场，跳过 {value['skipped']} 场"
-            self.message.emit(self.status_text)
-        self._job("history", lambda: self.repo.import_file(path), done)
-
-    def history_rows(self, query="", all_local=False):
+    def history_rows(self, query=""):
         if isinstance(query, dict):
             # Clicks on a roster carry a verified identity and region. Keep
             # them out of the free-text name / partial match ID search.
-            rows = self.repo.player_summary(query, limit=100)["matches"]
-        elif not all_local and not query and self._connected and self.account.get("id"):
-            rows = self.repo.player_summary(self.account, limit=100)["matches"]
+            rows = self.repo.player_summary(query, limit=20)["matches"]
         else:
-            rows = self.repo.list_matches(query, limit=200)
+            rows = self.repo.list_matches(query)
         for row in rows:
+            row.pop("participants", None)  # Detail is looked up by key on selection.
             row["champion"] = self.catalog.hero_name(row.get("champion_id"))
         return rows
 
-    def personal_archive(self, all_local=False):
-        player = self.account if self._connected and self.account.get("id") else None
-        return self.repo.personal_archive(player, all_local=all_local)
+    def personal_archive(self, all_queues=False):
+        return self.repo.personal_archive(all_queues=all_queues)
 
     def account_match(self, key):
         match = self.repo.get_match(key)
         if self._connected and self.account.get("id") and match:
-            # A locally cached game may have been read on another account.
             # Label "本人" and the opposing team only from the current login.
             match.pop("self_player_id", None)
             if (match["region"].casefold() == self.account.get("region", "").casefold()
@@ -700,6 +768,8 @@ class Controller(QObject):
         if self._closed:
             return
         self._closed = True
+        self._pending.clear()
+        self._disconnect_lcu()
         self.hotkeys.stop()
         self.timer.stop()
         self.engine.stop()
@@ -708,10 +778,4 @@ class Controller(QObject):
         if self._connecting is not None:
             self._connecting.close()
             self._connecting = None
-        if self.lcu and hasattr(self.lcu, "close"):
-            self.lcu.close()
         self.executor.shutdown(wait=False, cancel_futures=True)
-        def finish():
-            self.executor.shutdown(wait=True, cancel_futures=True)
-            self.repo.close()
-        threading.Thread(target=finish, name="haidou-close", daemon=True).start()

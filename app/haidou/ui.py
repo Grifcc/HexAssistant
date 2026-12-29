@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from .champ_select import compare_champ_select
 from .context import pending_transmute
 from .history_view import MatchDetails
-from .recommendation import FIRST_GOLD_TICK, PASSIVE_GOLD_PER_SECOND
+from .recommendation import FIRST_GOLD_TICK, MAYHEM_QUEUES, PASSIVE_GOLD_PER_SECOND
 from .visuals import RARITY, augment_description, bundled_pixmap
 
 BG = "#0b1220"
@@ -265,6 +265,12 @@ class DataTable(QTableWidget):
             else:
                 self.setCurrentCell(-1, -1)
 
+    def clear_rows(self):
+        # Drop both Qt's per-cell row data and our serialized change detector.
+        with QSignalBlocker(self):
+            self.setRowCount(0)
+        self._signature = None
+
 
 class _OfferReasons(QLabel):
     """Keep two scan lines at either three or four cards per row."""
@@ -410,9 +416,10 @@ class OfferCard(QFrame):
 
 
 class MainWindow(QMainWindow):
+    HISTORY_EMPTY = "尚未加载战绩。请连接英雄联盟客户端后点击「实时查询战绩」通过本机官方接口实时读取（本软件不缓存、不落盘任何历史战绩）。"
     PAGE_INFO = [
         ("对局推荐", "把当前英雄、候选和已选强化放在一起看。"),
-        ("战绩与对手", "查看对手和历史战绩，或在个人档案中复盘本地样本。"),
+        ("战绩与对手", "通过本机客户端实时查询战绩，在个人档案中复盘本次查询结果。"),
         ("版本数据", "查阅英雄、海克斯和装备排行，探索强化联动。"),
         ("连接与设置", "管理本机连接、屏幕识别和公开统计数据。"),
     ]
@@ -449,6 +456,8 @@ class MainWindow(QMainWindow):
         self._sync_paste_shortcut()
         self.controller.changed.connect(self.refresh)
         self.controller.message.connect(self.show_message)
+        if hasattr(self.controller, "history_cleared"):
+            self.controller.history_cleared.connect(self._clear_history_views)
         self.refresh()
 
     def _invoke(self, method, *args):
@@ -886,21 +895,17 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         toolbar = QHBoxLayout()
         self._history_player = None
+        self._filter_history_text = True
         self.history_query = QLineEdit()
         self.history_query.setClearButtonEnabled(True)
-        self.history_query.setPlaceholderText("搜索本地记录中的玩家 / 对局；连接后可尝试姓名#标签查询")
-        self.history_sync = _button("查询 / 同步战绩", lambda: self._invoke(
+        self.history_query.setPlaceholderText("输入完整 姓名#标签 向客户端实时查询（留空查询当前登录账号）；也可筛选下方当前结果")
+        self.history_sync = _button("实时查询战绩", lambda: self._invoke(
             "refresh_history", self._history_player or self.history_query.text().strip()), primary=True)
         self.history_query.returnPressed.connect(self.history_sync.click)
-        self.all_local = QCheckBox("全部本地记录")
-        self.all_local.setToolTip("默认显示当前账号的战绩。勾选后也显示其他玩家和导入的记录。")
-        self.all_local.clicked.connect(self._refresh_history)
-        toolbar.addWidget(self.all_local)
         toolbar.addWidget(self.history_query, 1)
         toolbar.addWidget(self.history_sync)
-        toolbar.addWidget(_button("导入 JSON", self._import_history))
         layout.addLayout(toolbar)
-        self.history_empty = _label(name="banner", wrap=True)
+        self.history_empty = _label(self.HISTORY_EMPTY, name="banner", wrap=True)
         layout.addWidget(self.history_empty)
         self.history_table = DataTable(["玩家", "英雄", "结果", "K / D / A", "时间", "大区", "对局"])
         self.history_table.sortByColumn(4, Qt.SortOrder.DescendingOrder)
@@ -919,7 +924,7 @@ class MainWindow(QMainWindow):
         self.history_details.playerClicked.connect(self._open_history_player)
         self.history_details.setPlainText("选择一条战绩查看参与者和结算信息。")
         self.history_views.addTab(self.history_details, "对局详情")
-        parties, parties_layout = _card(note="历史同队不等于本局组队，未标记也不表示单排。")
+        parties, parties_layout = _card(note="仅基于当前实时读取的近 20 场战绩即时计算，不落盘缓存；历史同队不等于本局组队。")
         self.premade_table = DataTable(["玩家关系", "同队场次", "最近时间"])
         self.premade_table.setColumnWidth(0, 215)
         self.premade_table.setColumnWidth(1, 90)
@@ -942,7 +947,7 @@ class MainWindow(QMainWindow):
         column.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
         self.rival_heading = _label("已公开的对手", name="sectionTitle")
-        self.rival_sync = _button("同步全部对手", self._sync_rivals, primary=True)
+        self.rival_sync = _button("实时查询全部对手", self._sync_rivals, primary=True)
         row.addWidget(self.rival_heading, 1)
         row.addWidget(self.rival_sync)
         column.addLayout(row)
@@ -958,7 +963,7 @@ class MainWindow(QMainWindow):
         line = QHBoxLayout()
         self.rival_caption = _label("选中玩家查看近 10 场", name="sectionTitle")
         line.addWidget(self.rival_caption, 1)
-        self.rival_single = _button("更新该玩家", self._sync_one)
+        self.rival_single = _button("刷新该玩家", self._sync_one)
         line.addWidget(self.rival_single)
         column.addLayout(line)
         self.rival_hint = _label(muted=True, wrap=True)
@@ -970,7 +975,7 @@ class MainWindow(QMainWindow):
         column.addWidget(self.rival_matches, 6)
         from .archive_view import PersonalArchive
         self.archive = PersonalArchive()
-        self.archive.all_local.clicked.connect(self._refresh_history)
+        self.archive.all_queues.clicked.connect(self._refresh_history)
         self.history_stack.addWidget(self.archive)
         return page
 
@@ -1058,7 +1063,7 @@ class MainWindow(QMainWindow):
         self.connection_detail = _label("LCU：尚未连接\n对局接口：等待游戏", muted=True, wrap=True)
         cl.addWidget(self.connection_detail)
         self.auto_connect = QCheckBox("启动时自动连接已登录的客户端")
-        self.auto_opponents = QCheckBox("观察期间自动查询已公开对手的近 10 场战绩，保存在本机")
+        self.auto_opponents = QCheckBox("观察期间通过本机客户端接口自动实时查询已公开对手的近 10 场战绩（不落盘缓存）")
         for check in (self.auto_connect, self.auto_opponents):
             check.clicked.connect(self._save_options)
             cl.addWidget(check)
@@ -1088,7 +1093,7 @@ class MainWindow(QMainWindow):
         dl.addLayout(dr)
         layout.addWidget(data)
         about, al = _card("个人研究版")
-        al.addWidget(_label("基于 AramHex 的公开代码与聚合统计扩展。个人数据保存在本机独立目录。\n本工具与腾讯、Riot Games 无官方关联。统计推荐不能替代当前阵容与实际对局判断。", muted=True, wrap=True))
+        al.addWidget(_label("基于 AramHex 的公开代码与聚合统计扩展。玩家战绩仅实时展示，不落盘缓存。\n本工具与腾讯、Riot Games 无官方关联。统计推荐不能替代当前阵容与实际对局判断。", muted=True, wrap=True))
         layout.addWidget(about)
         layout.addStretch()
         return page
@@ -1231,7 +1236,11 @@ class MainWindow(QMainWindow):
         self.auto_opponents.setEnabled(not snap.get("offline"))
 
     def _change_page(self, index):
+        leaving_history = self.pages.currentIndex() == 1 and index != 1
         self.pages.setCurrentIndex(index)
+        if leaving_history and hasattr(self.controller, "dismiss_history"):
+            self._clear_history_views()
+            self.controller.dismiss_history()
         self.page_title.setText(self.PAGE_INFO[index][0])
         self.page_subtitle.setText(self.PAGE_INFO[index][1])
         self._refresh_active_page()
@@ -1433,11 +1442,6 @@ class MainWindow(QMainWindow):
         if path:
             self.lockfile_edit.setText(path)
 
-    def _import_history(self):
-        path, _ = QFileDialog.getOpenFileName(self, "导入战绩", "", "JSON (*.json)")
-        if path:
-            self._invoke("import_history", path)
-
     @staticmethod
     def _replace_options(combo, rows, placeholder, wanted=None):
         previous = _key(combo) if wanted is None else str(wanted or "")
@@ -1465,6 +1469,8 @@ class MainWindow(QMainWindow):
             self.hide_player_name.setChecked(True)
             self._gold_timer.stop()
             self._sync_gold(snap.get("context") or {})
+        if snap.get("history_busy") and not self._last_snapshot.get("history_busy"):
+            self._clear_history_views(new_query=True)
         self._last_snapshot = snap
         self._refreshing = True
         try:
@@ -1503,7 +1509,7 @@ class MainWindow(QMainWindow):
                                     "重新连接" if snap.get("connected") else "连接客户端")
         can_sync = snap.get("connected") and not (offline or connecting)
         self.history_sync.setEnabled(bool(can_sync) and not snap.get("history_busy"))
-        self.history_sync.setToolTip("" if can_sync else "本地搜索仍可使用。同步战绩需先在「连接与设置」连接客户端。")
+        self.history_sync.setToolTip("" if can_sync else "请先在「连接与设置」连接客户端后实时查询战绩。")
         heroes = snap.get("heroes") or []
         hero_options = [(str(h["id"]), f"{h.get('name', h['id'])} · {h.get('title', '')}".rstrip(" ·")) for h in heroes]
         signature = tuple(hero_options)
@@ -1718,13 +1724,56 @@ class MainWindow(QMainWindow):
         item = table.item(i, 0) if i >= 0 else None
         return (item.data(Qt.ItemDataRole.UserRole + 1) or {}) if item else {}
 
+    def _clear_rival_views(self):
+        self.rival_table.clear_rows()
+        self.rival_matches.clear_rows()
+        self.rival_caption.clear()
+        self.rival_heading.clear()
+        self.rival_hint.clear()
+        self.rival_single.setEnabled(False)
+        self.rival_sync.setEnabled(False)
+
+    def _clear_history_views(self, *, new_query=False):
+        # Hidden tabs also own Qt items, selection keys and player links.
+        self._history_signature = None
+        self._history_timer.stop()
+        self._filter_history_text = False
+        if not new_query:
+            self._last_snapshot.update(opponents=[], history_busy=False, history_count=0)
+            if self._last_snapshot.get("context"):
+                self._last_snapshot["context"].update(participants=[], player_identity=None)
+            self._history_player = None
+        # setText also discards the line edit's undo/redo history.
+        with QSignalBlocker(self.history_query):
+            self.history_query.setText(self.history_query.text() if new_query else "")
+        self.history_table.clear_rows()
+        self.history_details.clear()
+        self.history_empty.setText(self.HISTORY_EMPTY)
+        self.history_empty.show()
+        self.premade_table.clear_rows()
+        self.premade_evidence.clear()
+        self.history_views.setTabText(1, "近期同队证据")
+        self.history_tabs[2].setEnabled(False)
+        self.archive.clear()
+        self._clear_rival_views()
+        if self.history_mode == 2:
+            # Do not re-read the outgoing batch while hiding this page.
+            self._set_history_mode(0)
+
     def _switch_history(self, index):
+        if self.history_mode in (1, 2) and index != self.history_mode:
+            if self.history_mode == 2:
+                self._invoke("clear_saved_opponents")
+            self._clear_rival_views()
+        self._set_history_mode(index)
+        self._refresh_history()
+
+    def _set_history_mode(self, index):
         self.history_mode = index
         for n, tab in enumerate(self.history_tabs):
             tab.setChecked(n == index)
         # Live and historical opponents share the same page.
         self.history_stack.setCurrentIndex((0, 1, 1, 2)[index])
-        self._refresh_history()
 
     def _sync_rivals(self):
         self._invoke("query_all_opponents", "live" if self.history_mode == 1 else "saved")
@@ -1743,10 +1792,10 @@ class MainWindow(QMainWindow):
         else:
             rows = (self._invoke("saved_opponents", match.get("key")) or []) if match else []
             self.rival_heading.setText(f"赛后复盘  ·  对局 {match.get('match_id', '—')}")
-        note = "近 10 场 · 仅统计客户端返回和本机已有的战绩。单击查看明细，双击更新。"
+        note = "通过本机客户端接口实时读取近 10 场战绩，不落盘缓存。单击查看明细，双击刷新。"
         if not rows:
             note = ("进入对局并公开双方身份后显示名单。也可从历史战绩选择一场复盘。" if live
-                    else "这场缺少本人的队伍或对手资料，请先同步自己的完整战绩。")
+                    else "这场缺少本人的队伍或对手资料，请先实时查询自己的战绩。")
         self.rival_note.setText(note)
         self.rival_sync.setEnabled(any(r.get("queryable") for r in rows))
         cooked = [{**r, "record": f"{r['wins']} / {r['losses']}" if r.get("games") else "—",
@@ -1767,45 +1816,44 @@ class MainWindow(QMainWindow):
         self.rival_single.setEnabled(bool(row.get("queryable")))
         self.rival_caption.setText(f"{row['name']}  ·  近期战绩" if row else "近期战绩")
         matches = (self._invoke("opponent_matches", row["key"]) or []) if row else []
-        hint = row.get("details") or ("本机已有记录，可更新该玩家的近期战绩。" if matches else
+        hint = row.get("details") or ("可实时刷新该玩家的近期战绩。" if matches else
                                       "尚无可显示的对局。请连接客户端后查询。")
         self.rival_hint.setText(hint)
         self.rival_hint.setVisible(bool(row) and (bool(row.get("details")) or row["status"] != "已同步"))
         self.rival_matches.populate(matches, [("started_at", _local_date), ("champion", None),
-            ("win", _result), ("kda", None), ("queue", lambda q: "海克斯大乱斗" if str(q) in ("2400", "3270") else str(q or "—")),
+            ("win", _result), ("kda", None), ("queue", lambda q: "海克斯大乱斗" if str(q) in MAYHEM_QUEUES else str(q or "—")),
             ("match_id", None)])
 
     def _history_search_changed(self):
         self._history_player = None
+        self._filter_history_text = True
         self._history_timer.start()
 
     def _open_history_player(self, player):
         self.history_query.setText(player.get("name") or player["id"])
         self._history_timer.stop()
         self._history_player = player
+        self._filter_history_text = True
         self._refresh_history()
 
     def _refresh_history(self, *_):
         if self.history_mode == 3:
-            self.archive.refresh(self._last_snapshot, lambda all_local: self._invoke("personal_archive", all_local))
+            self.archive.refresh(self._last_snapshot, lambda all_queues: self._invoke("personal_archive", all_queues))
             return
         if self.history_mode:
             self._refresh_rivals()
             return
         snap = self._last_snapshot
         ctx = snap.get("context") or {}
-        query = self._history_player or self.history_query.text().strip()
+        query = (self._history_player or self.history_query.text().strip()) if self._filter_history_text else ""
         account = snap.get("account") or {}
-        self.all_local.setEnabled(not query and bool(account.get("id")))
-        show_all = self.all_local.isEnabled() and self.all_local.isChecked()
-        signature = (snap.get("history_revision"), query, show_all,
+        signature = (snap.get("history_revision"), query,
                      account.get("id"), account.get("region"), ctx.get("phase"),
                      tuple(p.get("id") for p in ctx.get("participants", [])))
         if signature == self._history_signature and "history_revision" in snap:
             return
         self._history_signature = signature
-        rows = self._invoke("history_rows", query, True) if show_all else self._invoke("history_rows", query)
-        rows = rows or []
+        rows = self._invoke("history_rows", query) or []
         cooked = []
         for row in rows:
             r = dict(row)
@@ -1822,8 +1870,8 @@ class MainWindow(QMainWindow):
             self.history_table.blockSignals(False)
         self._show_history_detail()
         if not rows:
-            self.history_empty.setText("未找到能核实该玩家身份的本地战绩。可连接客户端后查询，或清空搜索。"
-                                       if self._history_player else "暂无本地战绩。连接客户端同步，或导入你已有的战绩 JSON。")
+            self.history_empty.setText("本次查询结果中没有匹配的战绩。可清空筛选，或输入完整姓名#标签实时查询。"
+                                       if query else self.HISTORY_EMPTY)
         self.history_empty.setVisible(not rows)
         parties = self._invoke("premade_rows") or []
         party_rows = []

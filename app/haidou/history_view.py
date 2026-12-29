@@ -1,4 +1,4 @@
-"""Team rosters for the local match browser. All images come from the bundle."""
+"""Team rosters for the current query. All images come from the bundle."""
 from __future__ import annotations
 
 from html import escape
@@ -29,6 +29,10 @@ class MatchDetails(QTextBrowser):
         self._players = {}
         self.anchorClicked.connect(self._player_clicked)
 
+    def clear(self):
+        self._players.clear()
+        super().clear()
+
     def _player_clicked(self, url):
         player = self._players.get(url.path()) if url.scheme() == "player" else None
         if player:
@@ -51,7 +55,7 @@ class MatchDetails(QTextBrowser):
             target = sid or full_riot_id(player.get("name"))
             self._players[target] = {"id": sid, "region": player["region"], "name": player.get("name")}
             href = bytes(QUrl.toPercentEncoding(target)).decode()
-            name = f'<a href="player:{href}" style="color:#a6d7ff" title="查看这位玩家的本地战绩">{name}</a>'
+            name = f'<a href="player:{href}" style="color:#a6d7ff" title="在本次查询结果中筛选这位玩家">{name}</a>'
         role_color = "#63e5ce" if side == "self" else "#91a4bd"
         hero = self._icon("hero", player.get("champion_id"), 24)
         kda = "/".join(_text(player.get(k)) for k in ("kills", "deaths", "assists"))

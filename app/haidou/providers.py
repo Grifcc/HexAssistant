@@ -41,7 +41,7 @@ class LoginChanged(ProviderError):
     """Another account signed in on the same client connection."""
 
 
-class _StaleConnection(ProviderError):
+class StaleConnection(ProviderError):
     """A closed port or expired login may have a newer local source."""
 
 
@@ -459,7 +459,7 @@ class _LocalHTTPS:
             if optional and response.status_code in (204, 404, 409):
                 return None
             if response.status_code == 401:
-                raise _StaleConnection("客户端认证失败（HTTP 401），请重新连接")
+                raise StaleConnection("客户端认证失败（HTTP 401），请重新连接")
             if response.status_code == 403:
                 raise _EndpointUnavailable("客户端未授权该接口（HTTP 403）")
             if 300 <= response.status_code < 400:
@@ -478,13 +478,13 @@ class _LocalHTTPS:
             # On Windows a closed Live port can time out instead of refusing.
             if path == "/liveclientdata/allgamedata":
                 raise ProviderError("等待进入对局") from None
-            raise _StaleConnection("连接客户端本机端口超时，请重新连接") from None
+            raise StaleConnection("连接客户端本机端口超时，请重新连接") from None
         except requests.exceptions.Timeout:
             raise ProviderError("本机客户端响应超时，请稍后重试") from None
         except requests.exceptions.ConnectionError:
             if path == "/liveclientdata/allgamedata":
                 raise ProviderError("等待进入对局") from None
-            raise _StaleConnection("无法连接客户端本机端口，请检查客户端是否已重启") from None
+            raise StaleConnection("无法连接客户端本机端口，请检查客户端是否已重启") from None
         except requests.exceptions.RequestException:
             raise ProviderError("未连接到本机游戏接口，请确认客户端或对局已启动") from None
         except (ValueError, UnicodeError):
@@ -500,6 +500,7 @@ class LcuProvider:
         self.region = "local"
         self.last_status = "未连接"
         self._closed = threading.Event()
+        self._history_token = object()
 
     def _check_open(self):
         if self._closed.is_set():
@@ -508,6 +509,10 @@ class LcuProvider:
     def close(self):
         """Cancel subsequent work; an in-flight GET remains bounded by its timeout."""
         self._closed.set()
+
+    def cancel_history_queries(self):
+        """Stop detail lookups from the previous game without closing the LCU."""
+        self._history_token = object()
 
     def _authenticate(self):
         tried = set()
@@ -529,12 +534,12 @@ class LcuProvider:
                     if identity:
                         return client, identity
                 raise ProviderError("客户端已响应，但未提供当前玩家身份，请等大厅加载完成后重试")
-            except _StaleConnection as exc:
+            except StaleConnection as exc:
                 self._check_open()
                 last_failure = str(exc)
                 if len(tried) >= 3:
                     break
-        raise _StaleConnection(last_failure)
+        raise StaleConnection(last_failure)
 
     def connect(self):
         self.region = "local"
@@ -634,13 +639,20 @@ class LcuProvider:
         self._check_open()
         if not self.identity:
             raise ProviderError("请先连接已登录的客户端")
+        token = self._history_token
         deadline = time.monotonic() + 15.0
-        def read(path, **kwargs):
+        def check_query():
             self._check_open()
+            if token is not self._history_token:
+                raise ProviderError("战绩查询已取消")
+
+        def read(path, **kwargs):
+            check_query()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ProviderError("战绩查询超过 15 秒预算，未完成全部查询；请稍后重试")
             result = self._get(path, timeout=remaining, **kwargs)
+            check_query()
             if time.monotonic() >= deadline:
                 raise ProviderError("战绩查询超过 15 秒预算，未完成全部查询；请稍后重试")
             return result

@@ -344,15 +344,26 @@ class _OpponentRow(QWidget):
     def _toggle(self):
         for other in self.panel.opponent_rows:
             if other is not self:
-                other.history.hide()
-                other.expand.setText("详情")
+                other._collapse()
         if not self.history.isVisible():
             self._show_history()
         else:
-            self.history.hide()
-            self.expand.setText("详情")
+            self._collapse()
         self.panel._reposition()
         self.panel.scroll.ensureWidgetVisible(self, 0, 0)
+
+    def _collapse(self):
+        self.history.hide()
+        self.history.clear()
+        self.expand.setText("详情")
+
+    def clear(self):
+        self.key = ""
+        self._collapse()
+        self.query.setEnabled(False)
+        for label in (self.portrait, self.title, self.detail, self.status):
+            label.clear()
+            label.setToolTip("")
 
     def _show_history(self):
         rows = self.panel.controller.opponent_matches(self.key)
@@ -369,8 +380,7 @@ class _OpponentRow(QWidget):
         key = str(entry.get("key") or "")
         games = entry.get("games")
         if key != self.key or not games:
-            self.history.hide()
-            self.expand.setText("详情")
+            self._collapse()
         self.key = key
         name = str(entry.get("name") or "身份未公开")
         known = bool(entry.get("queryable") and key)
@@ -383,6 +393,7 @@ class _OpponentRow(QWidget):
         self.expand.setVisible(bool(games and key and hasattr(self.panel.controller, "opponent_matches")))
         status = entry.get("status") or ""
         self.status.setVisible(bool(games))
+        self.status.setText(status)
         if games:
             result = f"{games} 场  {entry.get('wins', 0)}胜 {entry.get('losses', 0)}负"
             rate, kda = entry.get("win_rate"), entry.get("kda")
@@ -391,13 +402,11 @@ class _OpponentRow(QWidget):
             if kda is not None:
                 result += f"   KDA {kda:.1f}"
             self.detail.setText(result)
-            local = status not in ("已同步", "本地记录")
-            self.status.setText(" · ".join(filter(None, ["本地记录" if local else "", status])))
             if not self.history.isHidden():
                 self._show_history()
         else:
-            self.detail.setText(status or ("暂无可查战绩" if games == 0 else
-                                "尚未查询" if known else "身份未公开"))
+            self.detail.setText(status or ("未返回战绩" if games == 0 else
+                                "点击查询" if known else "身份未公开"))
         self.status.setToolTip(entry.get("details") or self.status.text())
         self.detail.setToolTip(entry.get("details") or self.detail.text())
         self.query.setEnabled(known)
@@ -559,6 +568,8 @@ class EquipmentPanel(_PanelFrame):
         self.picker = _Picker(self)
         if hasattr(controller, "toggle_hud"):
             controller.toggle_hud.connect(self.toggle)
+        if hasattr(controller, "history_cleared"):
+            controller.history_cleared.connect(self._clear_history)
 
     def _set_page(self, opponents):
         self.build_tab.setChecked(not opponents)
@@ -693,7 +704,7 @@ class EquipmentPanel(_PanelFrame):
         gold = context.get("gold")
         signature = json.dumps([hero, context.get("band"), int(gold) if gold is not None else None,
                                 current, group, bool(context.get("offer")), selected,
-                                context.get("extra_augments"), items, opponents, summary,
+                                context.get("extra_augments"), items, opponents, summary, snapshot.get("preview"),
                                 snapshot.get("hotkeys_enabled"), snapshot.get("hotkeys_unavailable")], default=str)
         if signature == self._signature:
             return
@@ -790,11 +801,17 @@ class EquipmentPanel(_PanelFrame):
     def _undo(self):
         self.record(self.sender().property("augmentId"), "remove_augment")
 
+    def _clear_history(self):
+        # The HUD may be hidden with its refresh timer stopped on disconnect.
+        self._snapshot = {"context": {}}
+        self._signature = None
+        self._update_opponents([])
+
     def _update_opponents(self, opponents):
         self.opponent_help.setText("对手 · 近期战绩" if opponents else "等待客户端公开对手名单")
         preview = self._snapshot.get("preview")
         if preview:
-            self.opponent_help.setText("预览 · 最近一局的对手 · 仅本地记录" if opponents else "预览 · 连接并同步最近一局后可查看对手")
+            self.opponent_help.setText("预览模式不读取或缓存对手历史战绩")
         portraits = {h.get("name"): str(h.get("id")) for h in self._snapshot.get("heroes", [])} if opponents else {}
         while len(self.opponent_rows) < len(opponents):
             row = _OpponentRow(self)
@@ -805,6 +822,8 @@ class EquipmentPanel(_PanelFrame):
             if i < len(opponents):
                 row.display(opponents[i], portraits)
                 row.query.setVisible(not preview)
+            else:
+                row.clear()
 
     def _reposition(self, picking=None):
         if self._target and self.isVisible():
@@ -931,6 +950,7 @@ class EquipmentPanel(_PanelFrame):
         super().hideEvent(event)
 
     def closeEvent(self, event):
+        self._clear_history()
         self.picker.close()
         if not self._preview:
             win.set_drawn(DRAW_KEY, [])
