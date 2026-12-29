@@ -1,4 +1,4 @@
-"""Offline acceptance for the two independent v0.8.0 update flows."""
+"""Offline acceptance for the independent software and game data update flows."""
 import copy
 from datetime import date, timedelta
 import hashlib
@@ -16,23 +16,29 @@ import pytest
 import requests
 from PySide6.QtWidgets import QApplication
 
-from haidou import __main__ as desktop, app_updater as updater
+from haidou import __main__ as desktop, __version__, app_updater as updater
 from haidou.catalog import PUBLIC_DATA
 from haidou.controller import Controller
 from haidou.ui import MainWindow
 from lolhex.data import public
 
 
-NAME = "HaidouAssistant-0.9.0.exe"
-BASE = "https://github.com/Grifcc/HexAssistant/releases/download/v0.9.0/"
+RELEASES = "https://github.com/Grifcc/HexAssistant/releases"
+PAGE = RELEASES + "/latest"
+API = "https://api.github.com/repos/Grifcc/HexAssistant/releases/latest"
+TAG = RELEASES + "/tag/v0.8.2"
+BASE = RELEASES + "/download/v0.8.2/"
+MANIFEST = BASE + "latest.json"
+SUMS = BASE + "SHA256SUMS.txt"
+NAME = "HaidouAssistant-0.8.2.exe"
 BINARY = b"synthetic executable"
 SHA = hashlib.sha256(BINARY).hexdigest()
-RELEASE = dict(version="0.9.0", name=NAME, url=BASE + NAME, size=len(BINARY), sha256=SHA, notes="更新说明")
+RELEASE = dict(version="0.8.2", name=NAME, url=BASE + NAME, size=len(BINARY), sha256=SHA, notes="更新说明")
 
 
 @pytest.fixture(autouse=True)
 def offline_requests(monkeypatch):
-    monkeypatch.setattr(requests.Session, "request", lambda *a, **kw: pytest.fail("unexpected network"))
+    monkeypatch.setattr(requests.Session, "send", lambda *a, **kw: pytest.fail("unexpected network"))
 
 
 def response(body=b"", status=200, **headers):
@@ -46,7 +52,24 @@ def response(body=b"", status=200, **headers):
 
 def github(digest="sha256:" + SHA, body="更新说明"):
     asset = dict(name=NAME, browser_download_url=BASE + NAME, size=len(BINARY), digest=digest)
-    return dict(tag_name="v0.9.0", assets=[asset], body=body)
+    return dict(tag_name="v0.8.2", assets=[asset], body=body)
+
+
+@pytest.fixture
+def release_http(monkeypatch):
+    # A page without a redirect exercises the legacy API fallback by default.
+    routes, urls = {PAGE: response()}, []
+
+    def get(session, url, **kw):
+        assert session.trust_env is True
+        assert session.headers["User-Agent"] == f"HaidouAssistant/{__version__}"
+        assert kw["timeout"] == 8 and kw["allow_redirects"] is False
+        urls.append(url)
+        reply = routes[url]
+        return reply(**kw) if callable(reply) else reply
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    return routes, urls
 
 
 def test_semantic_precedence():
@@ -60,45 +83,158 @@ def test_semantic_precedence():
         updater.version_key("release/v0.8.0")
 
 
-def test_release_only_when_newer_and_prefers_digest(monkeypatch):
-    def get(session, url, **kw):
-        assert url == "https://api.github.com/repos/Grifcc/HexAssistant/releases/latest"
-        assert not session.trust_env and kw["timeout"] == 8 and not kw["allow_redirects"]
-        return response(github(body="更新说明\nSHA-256: " + "1" * 64))
+def test_requests_receives_proxy_and_ca_bundle(monkeypatch):
+    proxy, bundle = "http://127.0.0.1:8888", "test-ca-bundle.pem"
+    monkeypatch.setenv("HTTPS_PROXY", proxy)
+    monkeypatch.setenv("NO_PROXY", "localhost")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", bundle)
 
-    monkeypatch.setattr(requests.Session, "get", get)
-    assert updater.check_release("0.8.0") == RELEASE
-    assert updater.check_release("v0.9.0") is None
+    def send(session, request, **kwargs):
+        assert request.url == PAGE
+        assert kwargs["proxies"]["https"] == proxy and kwargs["verify"] == bundle
+        return response(status=302, Location=TAG)
+
+    monkeypatch.setattr(requests.Session, "send", send)
+    assert updater.check_release("0.8.2") is None
+
+
+@pytest.mark.parametrize("location", [RELEASES + "/tag/v0.8.1", "/Grifcc/HexAssistant/releases/tag/%760.8.0",
+                                      RELEASES, None])
+def test_current_or_no_releases_never_calls_api(release_http, location):
+    routes, urls = release_http
+    routes[PAGE] = response(status=302, Location=location) if location else response(status=404)
+    routes[API] = response(status=403, **{"X-RateLimit-Remaining": "0"})
+    assert updater.check_release("0.8.1") is None
+    assert urls == [PAGE]
+
+
+def test_release_manifest_without_api(release_http):
+    routes, urls = release_http
+    routes[PAGE] = response(status=302, Location=TAG)
+    notes = "更新说明" * 51
+    routes[MANIFEST] = response(dict(RELEASE, tag="v0.8.2", sha256=SHA.upper(), notes=f"{SHA}\n## {notes}"))
+    assert updater.check_release("0.8.1") == dict(RELEASE, notes=notes[:200])
+    assert urls == [PAGE, MANIFEST]
+
+
+@pytest.mark.parametrize("field,value", [("version", "0.8.3"), ("name", "Other.exe"),
+                                         ("name", "HaidouAssistant-0.7.0.exe"), ("url", BASE + "wrong.exe"),
+                                         ("size", True), ("size", 0), ("sha256", "x" * 64), ("notes", 123)])
+def test_invalid_manifest_is_not_trusted(release_http, field, value):
+    routes, urls = release_http
+    routes[PAGE] = response(status=302, Location=TAG)
+    manifest = {**RELEASE, field: value}
+    if field == "name":
+        manifest["url"] = BASE + value
+    routes[MANIFEST] = response(manifest)
+    routes[SUMS] = response(status=404)
+    routes[API] = response(github())
+    assert updater.check_release("0.8.1") == RELEASE
+    assert urls[-1] == API
+
+
+@pytest.mark.parametrize("name,status", [(NAME, 206), ("HaidouAssistant.exe", 200)])
+def test_checksums_and_size_without_api_or_reading_exe(release_http, name, status):
+    routes, urls = release_http
+    cdn = "https://release-assets.githubusercontent.com/file"
+    routes[PAGE] = response(status=302, Location=TAG)
+    routes[MANIFEST] = response(status=404)
+    routes[SUMS] = response(f"{'0' * 64}  other.exe\n{SHA.upper()}  {name}\n".encode())
+    routes[BASE + name] = response(status=302, Location=cdn)
+    headers = ({"Content-Range": "bytes 0-0/118000000", "Content-Length": "1"} if status == 206
+               else {"Content-Length": "118000000"})
+    probe = response(status=status, **headers)
+    probe._content = probe._content_consumed = False
+    probe.raw = Mock()
+    probe.raw.stream.side_effect = AssertionError("release check must not read the executable")
+    routes[cdn] = Mock(return_value=probe)
+    assert updater.check_release("0.8.1") == dict(RELEASE, name=name, url=BASE + name, size=118000000, notes="")
+    assert urls == [PAGE, MANIFEST, SUMS, BASE + name, cdn]
+    kwargs = routes[cdn].call_args.kwargs
+    assert kwargs["stream"] is True and kwargs["headers"]["Range"] == "bytes=0-0"
+    probe.raw.close.assert_called_once()
+
+
+def test_partial_response_length_is_not_the_executable_size(release_http):
+    routes, urls = release_http
+    routes[PAGE] = response(status=302, Location=TAG)
+    routes[MANIFEST] = response(status=404)
+    routes[SUMS] = response(f"{SHA}  {NAME}\n".encode())
+    routes[BASE + NAME] = response(status=206, **{"Content-Length": "1", "Content-Range": "bytes 0-0/*"})
+    routes[API] = response(github())
+    assert updater.check_release("0.8.1") == RELEASE
+    assert urls == [PAGE, MANIFEST, SUMS, BASE + NAME, API]
+
+
+def test_missing_metadata_falls_back_to_api_and_prefers_digest(release_http):
+    routes, urls = release_http
+    routes[PAGE] = response(status=302, Location=TAG)
+    routes[MANIFEST] = routes[SUMS] = response(status=404)
+    routes[API] = response(github(body="更新说明\nSHA-256: " + "1" * 64))
+    assert updater.check_release("0.8.1") == RELEASE
+    assert urls == [PAGE, MANIFEST, SUMS, API]
+
+
+def test_api_skips_current_release(release_http):
+    routes, urls = release_http
+    routes[API] = response(github())
+    assert updater.check_release("v0.8.2") is None
+    assert urls == [PAGE, API]
+
+
+def test_page_timeout_and_unrelated_forbidden_are_not_a_rate_limit(release_http):
+    routes, urls = release_http
+    routes[PAGE] = Mock(side_effect=requests.Timeout())
+    routes[API] = response(b"Forbidden", status=403)
+    with pytest.raises(ValueError, match="网络连接") as error:
+        updater.check_release()
+    assert "限流" not in str(error.value)
+    assert urls == [PAGE, API]
+
+
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize("known", [True, False])
+def test_api_rate_limit_preserves_discovered_version(release_http, known, status):
+    routes, urls = release_http
+    if known:
+        routes[PAGE] = response(status=302, Location=TAG)
+        routes[MANIFEST] = routes[SUMS] = response(status=404)
+    routes[API] = (response(status=403, **{"X-RateLimit-Remaining": "0"}) if status == 403
+                   else response(b"API rate limit exceeded", status=429))
+    with pytest.raises(ValueError, match="GitHub API 匿名限流.*GitHub 发布页") as error:
+        updater.check_release("0.8.1")
+    assert ("v0.8.2" if known else f"HTTP {status}") in str(error.value)
+    assert urls == ([PAGE, MANIFEST, SUMS, API] if known else [PAGE, API])
 
 
 @pytest.mark.parametrize("source", ["body", "file", "unrelated", "missing"])
-def test_digest_fallback_must_bind_to_selected_asset(source, monkeypatch):
+def test_digest_fallback_must_bind_to_selected_asset(source, release_http):
+    routes, urls = release_http
     info = github(digest="sha256:" + "z" * 64)
     if source == "body":
         info["body"] = "更新说明\nSHA-256: " + SHA.upper()
-    replies = [response(info)]
     if source in ("file", "unrelated"):
-        info["assets"].append(dict(name="SHA256SUMS.txt", browser_download_url=BASE + "SHA256SUMS.txt"))
+        info["assets"].append(dict(name="SHA256SUMS.txt", browser_download_url=SUMS))
         name = NAME if source == "file" else "wrong.exe"
-        replies = [response(info), response(f"{SHA} *{name}\n".encode())]
-    get = Mock(side_effect=replies)
-    monkeypatch.setattr(requests.Session, "get", get)
+        routes[SUMS] = response(f"{SHA} *{name}\n".encode())
+    routes[API] = response(info)
     if source in ("missing", "unrelated"):
         with pytest.raises(updater.MissingDigest, match="SHA-256") as error:
             updater.check_release("0.8.0")
         assert not error.value.release["sha256"]
     else:
         assert updater.check_release("0.8.0") == RELEASE
-    if len(replies) > 1:
-        assert get.call_args.args[0] == BASE + "SHA256SUMS.txt"
+    if SUMS in routes:
+        assert urls[-1] == SUMS
 
 
-@pytest.mark.parametrize("field,value", [("name", "Other-0.9.0.exe"), ("name", NAME + ".zip"),
+@pytest.mark.parametrize("field,value", [("name", "Other-0.8.2.exe"), ("name", NAME + ".zip"),
                                         ("size", 0), ("browser_download_url", "http://github.com/file")])
-def test_reject_invalid_asset(field, value, monkeypatch):
+def test_reject_invalid_asset(field, value, release_http):
+    routes, _ = release_http
     release = github()
     release["assets"][0][field] = value
-    monkeypatch.setattr(requests.Session, "get", Mock(return_value=response(release)))
+    routes[API] = response(release)
     with pytest.raises(ValueError):
         updater.check_release("0.8.0")
 
@@ -111,11 +247,24 @@ def test_never_follow_downgrade(monkeypatch):
     assert get.call_count == 1 and not get.call_args.kwargs["allow_redirects"]
 
 
-def test_do_not_accept_mismatched_release_even_with_valid_hash(monkeypatch):
+@pytest.mark.parametrize("url", ["https://github.com:8443/file", "https://user@github.com/file",
+                                 "https://githubusercontent.com.example.org/file"])
+def test_download_rechecks_every_redirect(release_http, tmp_path, url):
+    routes, urls = release_http
+    cdn = "https://release-assets.githubusercontent.com/file"
+    routes[BASE + NAME] = response(status=302, Location=cdn)
+    routes[cdn] = response(status=307, Location=url)
+    with pytest.raises(ValueError, match="HTTPS"):
+        updater.download_update(RELEASE, tmp_path / "app.exe.new", Mock(), Event())
+    assert urls == [BASE + NAME, cdn]
+
+
+def test_do_not_accept_mismatched_release_even_with_valid_hash(release_http):
+    routes, _ = release_http
     info = github()
     old = "HaidouAssistant-0.7.0.exe"
     info["assets"][0].update(name=old, browser_download_url=BASE + old)
-    monkeypatch.setattr(requests.Session, "get", Mock(return_value=response(info)))
+    routes[API] = response(info)
     with pytest.raises(ValueError, match="版本"):
         updater.check_release("0.8.0")
 
@@ -290,15 +439,15 @@ def ui(tmp_path, monkeypatch):
     app.processEvents()
 
 
-def test_manual_software_check_missing_digest_and_read_only(ui, monkeypatch, installation):
+def test_manual_software_check_missing_digest_and_read_only(ui, monkeypatch, installation, release_http):
     c, w, jobs = ui
-    get = Mock(side_effect=[response(github(None)), response(github())])
-    monkeypatch.setattr(requests.Session, "get", get)
+    routes, urls = release_http
+    routes[API] = Mock(side_effect=[response(github(None)), response(github())])
     w.navigation.setCurrentRow(3)
-    assert not jobs and not get.called
+    assert not jobs and not urls
     w.check_app_button.click()
     jobs.pop()()
-    assert "缺少" in w.app_update_status.text() and "0.9.0" in w.app_update_status.text()
+    assert "缺少" in w.app_update_status.text() and "0.8.2" in w.app_update_status.text()
     assert not w.download_app_button.isEnabled()
     c.download_app_update()
     assert not jobs
@@ -309,7 +458,7 @@ def test_manual_software_check_missing_digest_and_read_only(ui, monkeypatch, ins
     w.download_app_button.click()
     jobs.pop()()
     assert "不可写" in w.app_update_status.text() and w.release_button.isEnabled()
-    assert get.call_count == 2
+    assert urls == [PAGE, API, PAGE, API]
 
 
 def test_app_ui_progress_cancel_and_close(ui, installation, monkeypatch):
@@ -318,7 +467,7 @@ def test_app_ui_progress_cancel_and_close(ui, installation, monkeypatch):
     w.update_link.click()
     assert w.navigation.currentRow() == 3 and len(jobs) == 1
     jobs.pop()()
-    assert "更新说明" in w.app_update_status.text() and "0.9.0" in w.app_update_status.text()
+    assert "更新说明" in w.app_update_status.text() and "0.8.2" in w.app_update_status.text()
     assert "SHA-256" in w.app_update_status.text() and not w.restart_button.isEnabled()
     events = []
     c._download_progress.connect(events.append)
@@ -347,11 +496,13 @@ def test_app_ui_progress_cancel_and_close(ui, installation, monkeypatch):
     assert not c._app_staged
 
 
-def test_verified_restart_block_and_failed_child_reacquires_guard(ui, installation, monkeypatch):
+def test_verified_restart_block_and_failed_child_reacquires_guard(ui, installation, monkeypatch, release_http):
     c, w, jobs = ui
     target, staged, backup, popen = installation
     staged.unlink()
-    monkeypatch.setattr(requests.Session, "get", Mock(side_effect=[response(github()), response(BINARY)]))
+    routes, _ = release_http
+    routes[API] = response(github())
+    routes[BASE + NAME] = response(BINARY)
     c.release_mutex = Mock()
     c.reacquire_mutex = Mock(return_value=True)
     w.update_link.click()
@@ -385,11 +536,14 @@ def test_verified_restart_block_and_failed_child_reacquires_guard(ui, installati
     assert target.read_bytes() == BINARY and backup.read_bytes() == b"old"
 
 
-def test_source_download_away_from_interpreter(ui, tmp_path, monkeypatch):
+def test_source_download_away_from_interpreter(ui, tmp_path, monkeypatch, release_http):
     c, w, jobs = ui
     downloads = tmp_path / "downloads"
     monkeypatch.setattr("haidou.controller.QStandardPaths.writableLocation", lambda _: str(downloads))
-    monkeypatch.setattr(requests.Session, "get", Mock(side_effect=[response(github()), response(BINARY)]))
+    routes, urls = release_http
+    routes[PAGE] = response(status=302, Location=TAG)
+    routes[MANIFEST] = response(RELEASE)
+    routes[BASE + NAME] = response(BINARY)
     restart = Mock()
     monkeypatch.setattr(updater, "apply_and_restart", restart)
     w.update_link.click()
@@ -397,6 +551,7 @@ def test_source_download_away_from_interpreter(ui, tmp_path, monkeypatch):
     w.download_app_button.click()
     jobs.pop()()
     assert (downloads / "HaidouAssistant" / NAME).read_bytes() == BINARY
+    assert urls == [PAGE, MANIFEST, BASE + NAME]
     assert "源码运行模式" in w.app_update_status.text()
     assert w.restart_button.isVisible() and not w.restart_button.isEnabled()
     c.restart_to_update()

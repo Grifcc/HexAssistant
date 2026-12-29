@@ -6,7 +6,7 @@
 
 面向《英雄联盟》海克斯大乱斗的 Windows 桌面助手。**选牌时查联动，买装备时看差价，赛后用个人档案复盘。** 局内浮窗在卡牌上方展示评级和理由，出装建议会随已选强化、背包、金币和可见的敌方阵容更新。
 
-**Windows 10 / 11 x64**　·　**Python 3.13**　·　**v0.8.0**　·　[使用指南](docs/0.2.0试用说明.md)　·　[0.2.7 性能实测](docs/0.2.7性能测试.md)　·　[来源与许可](NOTICE.md)
+**Windows 10 / 11 x64**　·　**Python 3.13**　·　**v0.8.1**　·　[使用指南](docs/0.2.0试用说明.md)　·　[0.2.7 性能实测](docs/0.2.7性能测试.md)　·　[来源与许可](NOTICE.md)
 
 基于 [czgreat/aramhex](https://github.com/czgreat/aramhex) 的公开源码独立开发。代码采用 [MIT](LICENSE)，内置的 [AramHex 统计数据](https://github.com/czgreat/aramhex-data)采用 [CC BY-NC 4.0](licenses/AramHex-data-CC-BY-NC-4.0.txt)，仅限非商业使用。
 
@@ -69,6 +69,7 @@ py -3.13 -m venv .venv
 ## 软件与数据库更新
 
 - **软件只在手动点击时检查。** 点侧栏版本号旁的「检查更新」，或在「连接与设置 → 软件版本与更新」点「检查软件更新」。核对 GitHub 发布说明和文件大小后点「下载更新」，支持取消和续传。缺少有效的 SHA-256 时禁止下载。校验通过后，结束对局并停止观察，点「立即重启并应用更新」。单文件版保留原文件名和快捷方式，源码模式不会替换 Python。
+- 检查和下载软件更新时沿用系统代理和 `REQUESTS_CA_BUNDLE`。助手先从 GitHub 发布页读取版本号。发现新版后优先读取发布附件，只有无法从网页和附件获得完整信息时才查询 GitHub REST API。
 - **数据库默认每天首次启动检查。** 启动时只读取 [AramHex 版本清单](https://raw.githubusercontent.com/czgreat/aramhex-data/main/latest.json)。在「连接与设置 → 统计与资料」可改为每次启动或仅手动检查。发现新版时，点顶部「立即更新数据」才会下载，逐文件校验 SHA-256 后无需重启即可使用。点「稍后」可在本次运行中收起提示，仍能在设置中更新。离线模式和离线自检均不检查更新。
 
 ## 推荐依据
@@ -100,7 +101,7 @@ py -3.13 -m venv .venv
 - 历史战绩和对手战绩都由 `LcuProvider.recent_matches` 调用本机英雄联盟客户端（LCU）的 `/lol-match-history/v1/` 接口读取。客户端请求仅通过 HTTPS 向 `127.0.0.1` 发送限定路径的 GET 请求，使用随附的 [riotgames.pem](app/haidou/riotgames.pem) 校验证书，不使用代理、不跟随重定向。LCU 端口和凭据只驻留内存。局内装备和金币等数据由独立的 [Live Client 接口](https://developer.riotgames.com/docs/lol#game-client-api)提供，地址为 `127.0.0.1:2999`。
 - 各区服和客户端版本开放的接口可能不同。单次战绩查询的时间预算约为 15 秒，超时或取消时不会把部分结果当作完整结果。访问受限或身份未公开时不推测玩家身份。参见[连接排查](docs/0.1.2连接修复.md)和 [Riot 官方根证书](https://static.developer.riotgames.com/docs/lol/riotgames.pem)。
 - `userdata/` 仅保存界面偏好（`preferences.json`）、运行日志（`haidou.log`）及可选的公开聚合统计快照。源码版使用项目下的 `userdata/`。单文件版和文件夹版默认使用 `%LOCALAPPDATA%\HaidouAssistant\userdata`。在 EXE 旁创建 `portable.flag` 可改用同目录下的 `userdata/`。环境变量 `HAIDOU_HOME` 优先于以上设置。
-- v0.8.0 不读取、迁移或删除旧版战绩文件。分享程序前请排除 `userdata/`。提交问题时请附版本号、复现步骤和已脱敏的界面，请勿上传客户端 `lockfile`、启动参数、完整日志或玩家身份信息。
+- v0.8.1 不读取、迁移或删除旧版战绩文件。分享程序前请排除 `userdata/`。提交问题时请附版本号、复现步骤和已脱敏的界面，请勿上传客户端 `lockfile`、启动参数、完整日志或玩家身份信息。
 - 启动后默认尝试连接本机客户端，屏幕识别需手动开启。OCR 在本机完成，常规观察不会保存选牌截图。助手不注入游戏进程、不读取游戏内存、不自动操作游戏。
 
 ## 测试与打包
@@ -114,7 +115,9 @@ py -3.13 -m venv .venv
 powershell -NoProfile -File .\tools\build.ps1 -OneFile
 ```
 
-单文件构建输出为 `dist\HaidouAssistant-0.8.0.exe`。构建环境的完整版本记录见 [requirements-lock.txt](requirements-lock.txt)。单文件版每次启动都会临时解包。若需修改打包内容，可查看 [PyInstaller 配置](tools/haidou.spec)。
+单文件构建会在 `dist\` 下生成 `HaidouAssistant-0.8.1.exe`、`latest.json` 和 `SHA256SUMS.txt`。发布时将这三个文件一起上传至同一个 `v0.8.1` GitHub Release，客户端即可直接从发布附件获取文件大小和 SHA-256。
+
+构建环境的完整版本记录见 [requirements-lock.txt](requirements-lock.txt)。单文件版每次启动都会临时解包。若需修改打包内容，可查看 [PyInstaller 配置](tools/haidou.spec)。
 
 ## 致谢与许可
 

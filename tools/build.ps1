@@ -19,6 +19,21 @@ if ($OneFile) {
     New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
     $release = Join-Path $projectDir "dist/HaidouAssistant-$version.exe"
     Copy-Item -LiteralPath $exe -Destination $release -Force
+    $sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $release).Hash.ToLower()
+    $size = (Get-Item -LiteralPath $release).Length
+    $name = Split-Path -Path $release -Leaf
+    $metadata = [ordered]@{
+        version = $version
+        tag = "v$version"
+        name = $name
+        url = "https://github.com/Grifcc/HexAssistant/releases/download/v$version/$name"
+        size = $size
+        sha256 = $sha256
+        notes = "HexAssistant v$version"
+    } | ConvertTo-Json
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText((Join-Path $projectDir 'dist/SHA256SUMS.txt'), "$sha256  $name`n", $utf8)
+    [System.IO.File]::WriteAllText((Join-Path $projectDir 'dist/latest.json'), "$metadata`n", $utf8)
     Write-Host "Standalone build at $release"
     return
 }
