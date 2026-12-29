@@ -6,44 +6,15 @@
 from __future__ import annotations
 
 import html
-import re
 
 import requests
 
 from . import cloud, official
-
-# 从游戏客户端复制的名字前后带看不见的方向控制符（⁦名字⁩#⁦编号⁩），不去掉永远查不到（10-23 日志里 5 个人反复查不到）
-_INVISIBLE = re.compile("[​-‏‪-‮⁠-⁩﻿]")
+from .account import normalize_riot_id as normalize, valid_rank_result as valid_result
 
 
 class RankError(Exception):
     """查不了：消息直接给用户看。"""
-
-
-def normalize(riot_id: str) -> str:
-    """去掉看不见的字符；全角＃换成 #，# 两边的空格去掉（和官网查分页一样）。"""
-    s = _INVISIBLE.sub("", riot_id or "").replace("＃", "#")
-    return re.sub(r"\s*#\s*", "#", s).strip()
-
-
-def _fraction(value) -> bool:
-    return type(value) in (int, float) and 0 <= value <= 1
-
-
-def valid_result(body) -> bool:
-    """核对界面和本地缓存要读取的查分字段。"""
-    if not isinstance(body, dict) or not isinstance(body.get("results"), list) or not body["results"]:
-        return False
-    if body.get("as_of") and not isinstance(body["as_of"], str):
-        return False
-    for row in body["results"]:
-        if (not isinstance(row, dict) or not _fraction(row.get("top"))
-                or not all(isinstance(row.get(name), str) for name in ("band", "band_name", "region_name"))
-                or type(row.get("games")) is not int or row["games"] < 0):
-            return False
-        if row.get("solo_top") is not None and not _fraction(row["solo_top"]):
-            return False
-    return True
 
 
 def lookup(riot_id: str, timeout: float = 10) -> dict:

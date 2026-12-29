@@ -40,7 +40,9 @@ def connected(lockfile, **responses):
     session = FakeSession({"/lol-summoner/v1/current-summoner": {"puuid": "self", "gameName": "玩家", "tagLine": "CN"},
         "/riotclient/region-locale": {"region": "CN"}, **responses})
     provider = LcuProvider(lockfile, session=session)
-    assert provider.connect()["status"] == "connected"
+    result = provider.connect()
+    assert result["status"] == "connected"
+    assert result["capabilities"] == {"history": "待查询验证"}
     return provider, session
 
 

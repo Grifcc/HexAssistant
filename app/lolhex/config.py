@@ -328,8 +328,8 @@ class Settings:
             s.user_set = [f.name for f in fields(cls) if f.name in data and f.name not in ("extra", "user_set")
                           and getattr(s, f.name) != getattr(dflt, f.name)]
         s.fresh_install = not data and not broken  # 没有设置文件：第一次装（用来区分「刚安装」和「刚更新」）
-        from .rank import valid_result
-        if s.my_rank != {} and not valid_result(s.my_rank):
+        from .account import valid_rank_result
+        if s.my_rank != {} and not valid_rank_result(s.my_rank):
             s.my_rank = {}
         queried_at = s.my_rank.get("queried_at")
         if queried_at is not None and (type(queried_at) not in (int, float) or not 0 <= queried_at <= time.time()):

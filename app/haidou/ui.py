@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal, QUrl, QByteArray, QBuffer, QIODevice, QSize, QSignalBlocker
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
+from PySide6.QtCore import Qt, QTimer, Signal, QByteArray, QBuffer, QIODevice, QSize, QSignalBlocker
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QAbstractSpinBox, QApplication, QComboBox, QCompleter, QFileDialog,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -37,7 +37,6 @@ QMainWindow#haidouMain QFrame#offerCard { background: #142137; border: 1px solid
 QMainWindow#haidouMain QLabel#title { font-size: 24px; font-weight: 700; }
 QMainWindow#haidouMain QLabel#accountName { font-size: 15px; font-weight: 600; }
 QMainWindow#haidouMain QLabel#connected { color: #74e5ce; font-weight: 600; }
-QMainWindow#haidouMain QLabel#estimate { font-size: 40px; font-weight: 700; color: #7ef0d9; }
 QMainWindow#haidouMain QCheckBox { spacing: 8px; }
 QMainWindow#haidouMain QLabel#sectionTitle { font-size: 16px; font-weight: 600; }
 QMainWindow#haidouMain QLabel#brand { font-size: 21px; font-weight: 700; letter-spacing: 2px; }
@@ -415,7 +414,6 @@ class MainWindow(QMainWindow):
         ("对局推荐", "把当前英雄、候选和已选强化放在一起看。"),
         ("战绩与对手", "查看对手和历史战绩，或在个人档案中复盘本地样本。"),
         ("版本数据", "查阅英雄、海克斯和装备排行，探索强化联动。"),
-        ("隐藏分查询", "查看第三方预估海斗分，按账号和区服保存查分记录。"),
         ("连接与设置", "管理本机连接、屏幕识别和公开统计数据。"),
     ]
 
@@ -440,7 +438,7 @@ class MainWindow(QMainWindow):
         self._selected_signature = None
         self._last_offer = None
         self._last_snapshot: dict = {}
-        self._history_signature = self._score_owner = None
+        self._history_signature = self._account_owner = None
         self._preview = None
         self._build()
         self.paste_shortcut = QShortcut(QKeySequence("Ctrl+V"), self)
@@ -451,8 +449,6 @@ class MainWindow(QMainWindow):
         self._sync_paste_shortcut()
         self.controller.changed.connect(self.refresh)
         self.controller.message.connect(self.show_message)
-        if hasattr(controller, "score_read"):
-            controller.score_read.connect(self._score_detected)
         self.refresh()
 
     def _invoke(self, method, *args):
@@ -530,7 +526,6 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self._build_match_page())
         self.pages.addWidget(self._build_history_page())
         self.pages.addWidget(self._build_stats_page())
-        self.pages.addWidget(self._build_skill_page())
         self.pages.addWidget(self._build_settings_page())
         content_layout.addWidget(self.pages, 1)
         body.addWidget(content, 1)
@@ -1045,59 +1040,6 @@ class MainWindow(QMainWindow):
         self.stats_query.textChanged.connect(lambda: self._stats_timer.start())
         return page
 
-    def _build_skill_page(self):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        head, top = _card()
-        identity = QHBoxLayout()
-        self.score_name = _label("等待连接客户端", name="sectionTitle")
-        identity.addWidget(self.score_name, 1)
-        self.copy_player = _button("复制游戏 ID", self._copy_player)
-        self.open_score = _button("去 Hexdata 查分 ↗", self._open_score, primary=True)
-        identity.addWidget(self.copy_player)
-        identity.addWidget(self.open_score)
-        top.addLayout(identity)
-        summary = QHBoxLayout()
-        self.score_value = _label("—", name="estimate")
-        self.score_description = _label(muted=True, wrap=True)
-        summary.addWidget(self.score_value)
-        summary.addSpacing(15)
-        summary.addWidget(self.score_description, 1)
-        top.addLayout(summary)
-        top.addWidget(_label("查分会在浏览器打开 Hexdata。登录后输入游戏名和标签，按网站规则查询。助手不会自动提交账号或消耗查分次数。", muted=True, wrap=True))
-        layout.addWidget(head)
-        editor, form = _card("记录查询结果", "复制只含「隐藏分」标题和数字的截图，粘贴识别后核对。也可直接输入分数。")
-        fields = QHBoxLayout()
-        self.source_picker = QComboBox()
-        self.source_picker.addItems(["HexBox", "Hexdata"])
-        self.score_edit = QLineEdit()
-        self.score_edit.setMaxLength(5)
-        self.score_edit.setPlaceholderText("预估海斗分")
-        self.paste_score = _button("粘贴识别", self._paste_score)
-        self.save_score = _button("保存到当前账号", self._save_score, primary=True)
-        fields.addWidget(self.source_picker)
-        fields.addWidget(self.score_edit, 1)
-        fields.addWidget(self.paste_score)
-        fields.addWidget(self.save_score)
-        form.addLayout(fields)
-        layout.addWidget(editor)
-        row = QHBoxLayout()
-        self.skill_query = QLineEdit()
-        self.skill_query.setPlaceholderText("搜索玩家、大区或来源")
-        row.addWidget(self.skill_query, 1)
-        row.addWidget(_button("导入估分 JSON", self._import_scores))
-        layout.addLayout(row)
-        self.skill_table = DataTable(["玩家", "区服", "预估值", "来源", "记录时间", "样本 / 范围"])
-        self.skill_table.sortByColumn(4, Qt.SortOrder.DescendingOrder)
-        for col, width in enumerate([170, 98, 90, 110, 162, 180]):
-            self.skill_table.setColumnWidth(col, width)
-        layout.addWidget(self.skill_table, 1)
-        self.skill_empty = _label("没有匹配的查分记录。仅凭个人战绩不可估计官方隐藏分。", muted=True, wrap=True)
-        layout.addWidget(self.skill_empty)
-        self.skill_query.textChanged.connect(self._refresh_skills)
-        return page
-
     def _build_settings_page(self):
         page, layout = self._scroll_page()
         connection, cl = _card("连接本机游戏客户端", "先打开并登录英雄联盟客户端。留空可自动查找，也可以指定客户端目录或 lockfile 文件。")
@@ -1204,42 +1146,10 @@ class MainWindow(QMainWindow):
             self.start_button.click()
 
     def _account_action(self):
-        if self._last_snapshot.get("connected"):
+        if self._last_snapshot.get("account"):
             self.navigation.setCurrentRow(3)
         else:
             self.connect_button.click()
-
-    def _copy_player(self):
-        account = self._last_snapshot.get("account") or {}
-        if account.get("name"):
-            QApplication.clipboard().setText(account["name"])
-            self.show_message("已复制游戏 ID，可粘贴到查分页面。")
-
-    def _open_score(self):
-        if QDesktopServices.openUrl(QUrl("https://hexdata.com.cn/matchmaking-position")):
-            if not self.score_edit.text():
-                self.source_picker.setCurrentText("Hexdata")
-        else:
-            self.show_message("无法启动浏览器，请访问 https://hexdata.com.cn/matchmaking-position")
-
-    def _score_detected(self, value):
-        self.score_edit.setText(str(value))
-        self.show_message("已填入识别结果，请核对玩家、分数及来源后保存。")
-
-    def _paste_score(self):
-        from .skill import score_from_text, SkillError
-        clipboard = QApplication.clipboard()
-        image = clipboard.image()
-        if image.isNull():
-            try:
-                self._score_detected(score_from_text(clipboard.text()[:5000]))
-            except SkillError as exc:
-                self.show_message(str(exc))
-            return
-        data = self._clipboard_png(image, "请只截取含标题和分数的部分。")
-        if data:
-            self._invoke("read_score_image", data)
-            self.show_message("正在本机识别分数…")
 
     def _clipboard_png(self, image, hint):
         if image.width() * image.height() > 24_000_000:
@@ -1299,40 +1209,21 @@ class MainWindow(QMainWindow):
             QApplication.clipboard().setImage(image)
             self.show_message("已复制本局套路分享卡到剪贴板" + privacy)
 
-    def _save_score(self):
-        value = self.score_edit.text().strip()
-        if not value.isdecimal() or not int(value):
-            self.show_message("请填写查询到的正整数分数")
-            return
-        if self._invoke("record_estimate", int(value), self.source_picker.currentText()):
-            self.score_edit.clear()
-            self.skill_query.clear()
-
     def _refresh_account(self, snap):
         account = snap.get("account") or {}
         owner = (account.get("id"), account.get("region"))
-        if owner != self._score_owner:
-            self.score_edit.clear()
+        if owner != self._account_owner:
             self.hide_player_name.setChecked(True)
             if self.history_mode == 2:
                 self._switch_history(0)
-            self._score_owner = owner
+            self._account_owner = owner
         name = account.get("name") or "未连接客户端"
         self.account_name.setText(self.account_name.fontMetrics().elidedText(name, Qt.ElideRight, 192))
         self.account_name.setToolTip(name)
         self.account_meta.setText(_account_line(account) if account else "离线模式" if snap.get("offline") else "等待游戏大厅")
-        score = snap.get("score") or {}
-        self.account_button.setText(("预估分  " + str(score["score"]) if score else "查询隐藏分") if account
+        self.account_button.setText("连接与设置" if account
                                     else "正在连接…" if snap.get("connecting") else "连接客户端")
         self.account_button.setEnabled(not (snap.get("offline") or snap.get("connecting")))
-        self.score_name.setText(name + "   ·   " + _account_line(account) if account else "等待连接客户端")
-        self.score_value.setText(str(score.get("score", "—")))
-        description = (f"{score['source']}  ·  {_local_date(score.get('as_of'))} 记录" if score else "当前账号还没有查分记录")
-        self.score_description.setText(description + "\n第三方预估海斗分，非官方 MMR。")
-        self.copy_player.setEnabled(bool(account.get("name")))
-        self.open_score.setEnabled(not snap.get("offline"))
-        for widget in (self.score_edit, self.save_score, self.paste_score, self.source_picker):
-            widget.setEnabled(bool(account.get("id")) and not snap.get("score_busy"))
         self.auto_connect.setChecked(snap.get("auto_connect", True))
         self.auto_opponents.setChecked(snap.get("auto_opponents", True))
         self.hotkeys_enabled.setChecked(snap.get("hotkeys_enabled", True))
@@ -1546,11 +1437,6 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "导入战绩", "", "JSON (*.json)")
         if path:
             self._invoke("import_history", path)
-
-    def _import_scores(self):
-        path, _ = QFileDialog.getOpenFileName(self, "导入有来源的估分记录", "", "JSON (*.json)")
-        if path:
-            self._invoke("import_scores", path)
 
     @staticmethod
     def _replace_options(combo, rows, placeholder, wanted=None):
@@ -1825,8 +1711,6 @@ class MainWindow(QMainWindow):
             self._refresh_history()
         elif index == 2:
             self._refresh_stats()
-        elif index == 3:
-            self._refresh_skills()
 
     @staticmethod
     def _current_data(table):
@@ -2080,16 +1964,3 @@ class MainWindow(QMainWindow):
         tip = "双击海克斯查看联动图鉴。" if kind == "augments" else "可点击表头排序。"
         self.stats_note.setText(f"{scope}  ·  {self.stats_band.currentText()}  ·  {len(rows)} 条结果"
                                 f"     仅统计已采集样本，{tip}")
-
-    def _refresh_skills(self, *_):
-        rows = self._invoke("skill_rows", self.skill_query.text().strip()) or []
-        cooked = []
-        for row in rows:
-            r = dict(row)
-            r.setdefault("name", r.get("player_name", r.get("player_id", "—")))
-            r.setdefault("value", r.get("score", r.get("rating")))
-            r.setdefault("as_of", r.get("date", r.get("timestamp")))
-            r.setdefault("note", r.get("scope", f"样本 {_number(r.get('games', r.get('sample_count')))}"))
-            cooked.append(r)
-        self.skill_table.populate(cooked, [("name", None), ("region", None), ("value", None), ("source", None), ("as_of", _local_date), ("note", None)])
-        self.skill_empty.setVisible(not rows)

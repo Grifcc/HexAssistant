@@ -18,14 +18,12 @@ from .offer_context import enemy_profile
 from .opponents import OpponentHistory
 from .providers import LcuProvider, LiveProvider, LoginChanged, ProviderError
 from .recommendation import recommend_items
-from .skill import SkillStore, observed_estimate, score_from_image
 
 
 class Controller(QObject):
     MAX_POLL_FAILURES = 3
     changed = Signal()
     message = Signal(str)
-    score_read = Signal(object)
     toggle_hud = Signal()
     _completed = Signal(object)
 
@@ -36,7 +34,6 @@ class Controller(QObject):
         self.catalog = Catalog(self.home / "data")
         self.session = SessionStore()
         self.repo = Repository(self.home / "history.sqlite3")
-        self.scores = SkillStore(self.home / "scores.json")
         self.engine = PersonalEngine(self.catalog, self.session, self.home / "recognition")
         self.offline = offline
         state = "离线模式" if offline else "未连接"
@@ -247,7 +244,6 @@ class Controller(QObject):
         account = dict(self.account) if self._connected else {}
         return {"version": __version__, "data": self.catalog.metadata, "connection": dict(self.connection),
                 "account": account, "opponents": self.opponent_history.rows(),
-                "score": self.scores.latest(account), "score_busy": "read-score" in self._pending,
                 "scan_busy": "scan" in self._pending,
                 "auto_connect": self.auto_connect, "auto_opponents": self.auto_opponents,
                 "hotkeys_enabled": self.hotkeys_enabled, "hotkeys_unavailable": self.hotkeys.unavailable,
@@ -699,34 +695,6 @@ class Controller(QObject):
             row.setdefault("note", "小样本，谨慎参考" if row.get("low_sample") else "观察统计")
             out.append(row)
         return out
-
-    def import_scores(self, path):
-        def done(value, error):
-            self.status_text = error or f"已导入 {value} 条带来源的预估分记录"
-            self.message.emit(self.status_text)
-        self._job("scores", lambda: self.scores.import_file(path), done)
-
-    def skill_rows(self, query=""):
-        return self.scores.list_scores(query)
-
-    def read_score_image(self, image):
-        owner = self.account.get("id")
-        def done(value, error):
-            if not self._connected or self.account.get("id") != owner:
-                return
-            if error:
-                self.message.emit("未识别到唯一的预估分，请只截取分数和标题，或手动填入")
-            else:
-                self.score_read.emit(value)
-        self._job("read-score", lambda: score_from_image(image), done)
-
-    def record_estimate(self, value, source):
-        if not self._connected:
-            raise ValueError("请先连接客户端")
-        self.scores.save_rows([observed_estimate(self.account, value, source)])
-        self.message.emit("已保存当前玩家的预估分和来源")
-        self.changed.emit()
-        return True
 
     def close(self):
         if self._closed:

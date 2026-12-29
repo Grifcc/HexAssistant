@@ -85,8 +85,8 @@ class FakeController(QObject):
         self.calls.append(("stats_rows", kind, query))
         return [{"id": "1", "name": "测试英雄甲", "win_rate": .5, "games": 100, "note": "synthetic"}]
 
-    def skill_rows(self, query=""):
-        return []
+    def connect_client(self, path):
+        self.calls.append(("connect_client", path))
 
 
 @pytest.fixture(scope="module")
@@ -190,14 +190,29 @@ def test_confirm_is_explicit_and_disappearing_offer_does_not_confirm(window):
     assert win.cards[0].confirm_button.text() == "已确认"
 
 
-def test_data_navigation_and_unknown_skill_empty_state(window):
+def test_data_and_settings_navigation(window):
     win, ctrl = window
+    assert win.navigation.count() == win.pages.count() == 4
     win.navigation.setCurrentRow(2)
     assert win.stats_table.rowCount() == 1
     assert any(call[0] == "stats_rows" for call in ctrl.calls)
     win.navigation.setCurrentRow(3)
-    assert "不可估计" in win.skill_empty.text()
-    assert win.skill_table.rowCount() == 0
+    assert win.page_title.text() == "连接与设置"
+    assert win.pages.currentWidget().isAncestorOf(win.connect_button)
+
+
+def test_account_button_connects_only_when_available(window):
+    win, ctrl = window
+    assert win.account_button.text() == "连接客户端"
+    win.account_button.click()
+    assert win.navigation.currentRow() == 0
+    assert ctrl.calls.count(("connect_client", "")) == 1
+    ctrl.state["connecting"] = True
+    ctrl.changed.emit()
+    assert win.account_button.text() == "正在连接…" and not win.account_button.isEnabled()
+    ctrl.state.update(connecting=False, offline=True)
+    ctrl.changed.emit()
+    assert win.account_button.text() == "连接客户端" and not win.account_button.isEnabled()
 
 
 def test_editable_unknown_hero_does_not_reuse_previous_id(window):

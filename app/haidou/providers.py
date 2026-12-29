@@ -552,7 +552,7 @@ class LcuProvider:
             self._check_open()
             self.last_status = "已连接"
             return {"status": "connected", "message": "已连接本机客户端（只读）", "identity": dict(identity),
-                    "region": self.region, "capabilities": {"history": "待查询验证", "hidden_mmr": False}}
+                    "region": self.region, "capabilities": {"history": "待查询验证"}}
         except ProviderError as e:
             self._client, self.identity = None, {}
             self.last_status = str(e)

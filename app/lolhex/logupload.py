@@ -25,7 +25,8 @@ from pathlib import Path
 
 import requests
 
-from . import __version__, cloud, official, rank
+from . import __version__, cloud, official
+from .account import normalize_riot_id, strip_invisible
 from .config import app_home
 
 log = logging.getLogger(__name__)
@@ -40,7 +41,6 @@ _expiry: threading.Timer | None = None  # 详细日志到点自动关：不等�
 TICKET = re.compile(r"[0-9A-Za-z_-]{1,32}")  # 单号：和服务端同一个规则（字母、数字、_、-，最多 32 位）
 GIVE_UP = {400, 403, 404, 413}  # 这几种重试也没用；其他失败（5xx、429、断网）下次刷新云控再试
 MAX_TRIES = 5
-_INVISIBLE = re.compile(r"[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 
 # 只保留本程序固定诊断事件中的计数/单位，不把任意文本里的数字当作性能数据。
 _DIAGNOSTIC_EVENT = re.compile(
@@ -150,8 +150,8 @@ def _arm(settings, delay: float | None) -> None:
 
 def redact(text: str, riot_id: str = "") -> str:
     """去掉日志里能认出人的东西：游戏账号名、Windows 用户名（含路径里的）、计算机名。"""
-    text = _INVISIBLE.sub("", text)
-    rid = rank.normalize(_INVISIBLE.sub("", riot_id or ""))
+    text = strip_invisible(text)
+    rid = normalize_riot_id(riot_id)
     name, separator, tag = rid.rpartition("#")
     names = [rid, name]
     for var in ("USERNAME", "USER", "COMPUTERNAME", "USERDOMAIN"):

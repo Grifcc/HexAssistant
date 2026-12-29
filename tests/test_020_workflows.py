@@ -10,7 +10,6 @@ from PySide6.QtWidgets import QApplication
 from haidou.controller import Controller
 from haidou.history import normalize_match
 from haidou.providers import LcuProvider, LoginChanged
-from haidou.skill import SkillError, score_from_text
 from haidou.ui import MainWindow
 
 
@@ -226,15 +225,11 @@ def test_lobby_revalidates_login_and_level(phase, monkeypatch):
         p.current_state()
 
 
-def test_switch_login_clears_score_draft_and_reconnects(ui, monkeypatch):
+def test_switch_login_resets_session_and_reconnects(ui, monkeypatch):
     c, w, jobs = ui
     assert w.account_name.toolTip() == ME["name"] and "99" in w.account_meta.text()
     c.confirm_augment("1030")
-    w.account_button.click()
-    w.score_edit.setText("1721")
-    w.save_score.click()
-    assert w.score_value.text() == "1721" and c.snapshot()["score"]["source"] == "HexBox"
-    w.score_edit.setText("1711")
+    assert c.session.snapshot()["confirmed_augments"] == ["1030"]
     old = c.lcu
     old.current_state.side_effect = LoginChanged("当前玩家身份已变化")
     new = Mock()
@@ -247,27 +242,21 @@ def test_switch_login_clears_score_draft_and_reconnects(ui, monkeypatch):
     jobs.pop(0)()
     assert c.lcu is new and c.account["id"] == "second"
     assert not c.session.snapshot()["confirmed_augments"]
-    assert not w.score_edit.text() and w.score_value.text() == "—" and c.snapshot()["score"] is None
+    assert w.account_name.toolTip() == "新玩家#CN2"
 
 
-def test_score_paste_does_not_save_or_cross_accounts(ui, monkeypatch):
-    c, w, jobs = ui
-    monkeypatch.setattr("haidou.controller.score_from_image", lambda b: 1234)
-    c.read_score_image(b"test")
-    jobs.pop(0)()
-    assert w.score_edit.text() == "1234" and not c.skill_rows()
-    c.read_score_image(b"test")
-    c.account["id"] = "second"
-    jobs.pop(0)()
-    assert not w.score_edit.text() and not c.skill_rows()
-
-
-def test_labelled_score_only():
-    assert score_from_text("隐藏分\n1580") == 1580
-    assert score_from_text("预估海斗分：1890") == 1890
-    for text in ["战绩 10/3/9", "玩家#4567", "隐藏分 1200  隐藏分 1300", "隐藏分 45.8%", "海斗分 51％"]:
-        with pytest.raises(SkillError):
-            score_from_text(text)
+@pytest.mark.parametrize("change", [{"id": "second"}, {"region": "EUW"}])
+def test_account_change_restores_name_mask_and_leaves_saved_opponents(ui, change):
+    c, w, _ = ui
+    c.repo.upsert_match(match())
+    w.hide_player_name.click()
+    w.navigation.setCurrentRow(1)
+    w.history_tabs[2].click()
+    c.changed.emit()
+    assert not w.hide_player_name.isChecked() and w.history_mode == 2
+    c.account.update(change)
+    c.changed.emit()
+    assert w.hide_player_name.isChecked() and w.history_mode == 0
 
 
 @pytest.fixture

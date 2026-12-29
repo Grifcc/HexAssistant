@@ -39,7 +39,8 @@ window.demo_button.click()
 app.processEvents()
 loaded = {"cv2", "numpy", "rapidocr", "onnxruntime", "lolhex.vision.ocr", "lolhex.ui.mainwindow",
           "lolhex.ui.autoshot", "lolhex.ui.hotkey", "lolhex.ui.single_instance", "lolhex.ui.buildview",
-          "lolhex.ui.herosearch", "lolhex.ui.data_status", "lolhex.patch", "lolhex.crashlog"}.intersection(sys.modules)
+          "lolhex.ui.herosearch", "lolhex.ui.data_status", "lolhex.patch", "lolhex.crashlog",
+          "lolhex.rank"}.intersection(sys.modules)
 overlay.close()
 window.close()
 controller.close()

@@ -6,7 +6,7 @@
 
 面向《英雄联盟》海克斯大乱斗的 Windows 桌面助手。**选牌时查联动，买装备时看差价，赛后用个人档案复盘。** 局内浮窗在卡牌上方展示评级和理由，出装建议会随已选强化、背包、金币和可见的敌方阵容更新。
 
-**Windows 10 / 11 x64**　·　**Python 3.13**　·　**v0.5.0**　·　[使用指南](docs/0.2.0试用说明.md)　·　[0.2.7 性能实测](docs/0.2.7性能测试.md)　·　[来源与许可](NOTICE.md)
+**Windows 10 / 11 x64**　·　**Python 3.13**　·　**v0.6.0**　·　[使用指南](docs/0.2.0试用说明.md)　·　[0.2.7 性能实测](docs/0.2.7性能测试.md)　·　[来源与许可](NOTICE.md)
 
 基于 [czgreat/aramhex](https://github.com/czgreat/aramhex) 的公开源码独立开发。代码采用 [MIT](LICENSE)，内置的 [AramHex 统计数据](https://github.com/czgreat/aramhex-data)采用 [CC BY-NC 4.0](licenses/AramHex-data-CC-BY-NC-4.0.txt)，仅限非商业使用。
 
@@ -32,7 +32,7 @@
 | 六格背包与金币 | 点空格选装备，点图标移除。按配方逐件抵扣重复散件。16.24 中，一根无用大棒合成死亡之帽还需 2,300 金，两根还需 1,100 金。配方缺少数量时标明估算。静等时间只计算自然跳钱。 |
 | 敌方阵容 | 至少两名敌方英雄可见时，在「对局推荐」和浮窗的「出装」「对手」页查看伤害倾向、前排和抗性等提示。装备理由会标明推荐防御鞋、穿透或百分比伤害装备的依据。 |
 | 战绩与对手 | 连接本机客户端后查询已公开的对局。同行记录来自本地历史，无法据此确认当前组队关系。「个人档案」按英雄和已选强化汇总本地个人样本。 |
-| 版本统计与估分 | 按英雄或分段浏览公开样本。可导入或手动记录第三方估分，助手无法读取官方 MMR。 |
+| 版本统计与图鉴 | 在「版本数据」查看英雄、海克斯和装备排行，或在「联动图鉴」查阅 769 组强化联动与冲突。 |
 
 ## 查联动与分享套路
 
@@ -91,7 +91,7 @@ py -3.13 -m venv .venv
 ## 数据与隐私
 
 - 启动后默认尝试连接本机客户端，屏幕识别需手动开启。连接使用本机只读接口，OCR 在本机完成。助手不注入游戏进程、不读取游戏内存、不自动操作游戏。
-- 源码版将历史、分数、日志和偏好保存在项目下的 `userdata/`。单文件版和文件夹版默认使用 `%LOCALAPPDATA%\HaidouAssistant\userdata`。在 EXE 旁创建 `portable.flag` 可改用同目录下的 `userdata/`。环境变量 `HAIDOU_HOME` 优先于以上设置。
+- 源码版将历史、日志和偏好保存在项目下的 `userdata/`。单文件版和文件夹版默认使用 `%LOCALAPPDATA%\HaidouAssistant\userdata`。在 EXE 旁创建 `portable.flag` 可改用同目录下的 `userdata/`。环境变量 `HAIDOU_HOME` 优先于以上设置。
 - 升级不会自动迁移或删除旧版文件夹中的个人数据。分享程序前请排除 `userdata/`。常规观察不会保存选牌截图。
 - 提交问题时请附版本号、复现步骤和已脱敏的界面。请勿上传客户端 `lockfile`、启动参数、完整日志或玩家身份信息。导入示例见 [JSON 格式](docs/导入格式.md)。
 
@@ -106,7 +106,7 @@ py -3.13 -m venv .venv
 powershell -NoProfile -File .\tools\build.ps1 -OneFile
 ```
 
-单文件构建输出为 `dist\HaidouAssistant-0.5.0.exe`。构建环境的完整版本记录见 [requirements-lock.txt](requirements-lock.txt)。单文件版每次启动都会临时解包。若需修改打包内容，可查看 [PyInstaller 配置](tools/haidou.spec)。
+单文件构建输出为 `dist\HaidouAssistant-0.6.0.exe`。构建环境的完整版本记录见 [requirements-lock.txt](requirements-lock.txt)。单文件版每次启动都会临时解包。若需修改打包内容，可查看 [PyInstaller 配置](tools/haidou.spec)。
 
 ## 致谢与许可
 
